@@ -1,0 +1,48 @@
+package cli
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Sergionius/diffmill/internal/domain"
+	"github.com/Sergionius/diffmill/internal/engine"
+)
+
+func TestReportDoesNotLeakDiagnostics(t *testing.T) {
+	result := engine.Result{
+		State:  domain.Failed,
+		Reason: "check failed",
+		History: []engine.StageRecord{{Stage: "check", Attempt: 1, Check: &engine.CheckResult{
+			ExitCode: 1, Diagnostics: "TOKEN=synthetic-secret",
+		}}},
+	}
+	output := Report(result)
+	if strings.Contains(output, "synthetic-secret") || strings.Contains(output, "TOKEN=") {
+		t.Fatalf("report leaked diagnostics: %q", output)
+	}
+	if !strings.Contains(output, "state: failed") || !strings.Contains(output, "checks: failed exit=1") {
+		t.Fatalf("report=%q", output)
+	}
+}
+
+func TestReportTerminalStates(t *testing.T) {
+	for _, state := range []domain.State{domain.Accepted, domain.Rejected, domain.Failed, domain.Unverified, domain.Interrupted} {
+		if got := Report(engine.Result{State: state}); !strings.Contains(got, "state: "+string(state)) {
+			t.Errorf("state=%s report=%q", state, got)
+		}
+	}
+}
+
+func TestReportSkippedChecks(t *testing.T) {
+	result := engine.Result{State: domain.Unverified, History: []engine.StageRecord{
+		{Stage: "check", Attempt: 1, Check: &engine.CheckResult{Skipped: true}},
+		{Stage: "review", Attempt: 1, Review: &domain.Review{Verdict: domain.Approve}},
+	}}
+	got := Report(result)
+	if !strings.Contains(got, "checks: skipped") {
+		t.Fatalf("report=%q", got)
+	}
+	if strings.Index(got, "checks: skipped") > strings.Index(got, "stage: review") {
+		t.Fatalf("skipped warning appears after review: %q", got)
+	}
+}

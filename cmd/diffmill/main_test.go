@@ -27,3 +27,13 @@ func TestCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestProductionRunFailsWithoutAgentAdapters(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"run", "feature", "task"}, &out, &errOut); code != 1 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "feature adapters are not configured") {
+		t.Fatalf("report=%q", out.String())
+	}
+}

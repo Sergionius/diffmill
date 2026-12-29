@@ -66,6 +66,7 @@ type StageRecord struct {
 type Result struct {
 	State        domain.State
 	Diff, Reason string
+	ChangedPaths []string
 	Review       *domain.Review
 	History      []StageRecord
 }

@@ -2,19 +2,80 @@ package cli
 
 import (
 	"fmt"
+	"strings"
+
+	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 func Report(r engine.Result) string {
-	if r.State == "" {
-		return "state: failed\nreason: unknown\n"
+	var b strings.Builder
+	state := r.State
+	if state == "" {
+		state = domain.Failed
 	}
-	text := fmt.Sprintf("state: %s\n", r.State)
+	fmt.Fprintf(&b, "state: %s\n", state)
+	for _, stage := range r.History {
+		fmt.Fprintf(&b, "stage: %s", stage.Stage)
+		if stage.Attempt > 0 {
+			fmt.Fprintf(&b, " attempt=%d", stage.Attempt)
+		}
+		if stage.Check != nil {
+			switch {
+			case stage.Check.Skipped:
+				b.WriteString(" checks: skipped")
+			case stage.Check.ExitCode == 0:
+				b.WriteString(" checks: passed")
+			default:
+				fmt.Fprintf(&b, " checks: failed exit=%d", stage.Check.ExitCode)
+			}
+		}
+		if stage.Review != nil {
+			fmt.Fprintf(&b, " verdict: %s", stage.Review.Verdict)
+		}
+		b.WriteByte('\n')
+	}
 	if r.Review != nil {
-		text += fmt.Sprintf("verdict: %s\n", r.Review.Verdict)
+		fmt.Fprintf(&b, "verdict: %s\n", r.Review.Verdict)
+	}
+	if len(r.ChangedPaths) > 0 {
+		fmt.Fprintf(&b, "changed: %s\n", strings.Join(r.ChangedPaths, ", "))
 	}
 	if r.Reason != "" {
-		text += fmt.Sprintf("reason: %s\n", r.Reason)
+		fmt.Fprintf(&b, "reason: %s\n", safeReason(r.Reason))
 	}
-	return text
+	return b.String()
+}
+
+func safeReason(reason string) string {
+	switch {
+	case reason == "context canceled":
+		return reason
+	case reason == "timeout":
+		return reason
+	case reason == "no changes":
+		return reason
+	case reason == "fix limit reached":
+		return reason
+	case reason == "fix made no changes":
+		return reason
+	case reason == "planning failed":
+		return reason
+	case reason == "implementation failed":
+		return reason
+	case reason == "check failed":
+		return reason
+	case reason == "review failed":
+		return reason
+	case reason == "invalid review":
+		return reason
+	case reason == "feature adapters are not configured":
+		return reason
+	case strings.HasPrefix(reason, "workspace changed"):
+		return "workspace changed unexpectedly"
+	case strings.HasPrefix(reason, "workspace unavailable"):
+		return "workspace unavailable"
+	default:
+		return "operation failed"
+	}
 }

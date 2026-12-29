@@ -37,10 +37,13 @@ func Run(ctx context.Context, args []string, workdir string, out, errOut io.Writ
 
 const Help = `Diffmill — local-first software factory for coding agents
 
-Usage: diffmill [--help | --version | doctor]
-       diffmill run feature <task>
+Usage:
+  diffmill [--help | --version | doctor]
+  diffmill run feature <task>
 
-M1 runs only with explicitly injected adapters; production agents are not connected yet.
+M1 supports the feature workflow only with explicitly injected test adapters;
+production agent adapters are not connected yet. No real agent is run by the
+production binary.
 `
 
 var Version = "dev"

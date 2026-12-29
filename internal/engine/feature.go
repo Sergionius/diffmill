@@ -118,6 +118,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		reviewChecks := checks
 		if len(reviewChecks) == 0 {
 			reviewChecks = []CheckResult{{Skipped: true}}
+			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &reviewChecks[0]})
 		} else {
 			// Preserve an explicit skipped result for reviewers even when a
 			// checker chooses to return it as its only result.
@@ -167,10 +168,10 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				Diff: diff, Checks: checkDomains(checks), Review: review,
 				HasReview: true, HasChecks: allPassed, CurrentSnapshot: true,
 			})
-			return Result{State: state, Diff: diff, Review: &review}
+			return Result{State: state, Diff: diff, ChangedPaths: diffPaths(diff), Review: &review}
 		}
 		if !req.Policy.CanFix(fixes) {
-			return Result{State: domain.Rejected, Diff: diff, Review: &review, Reason: "fix limit reached"}
+			return Result{State: domain.Rejected, Diff: diff, ChangedPaths: diffPaths(diff), Review: &review, Reason: "fix limit reached"}
 		}
 		result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Findings: review.Findings}, &fixes, &history)
 		if terminal {
@@ -266,6 +267,27 @@ func tail(value string, maxBytes int) string {
 		return value
 	}
 	return value[len(value)-maxBytes:]
+}
+
+func diffPaths(diff string) []string {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, line := range strings.Split(diff, "\n") {
+		if !strings.HasPrefix(line, "diff --git a/") {
+			continue
+		}
+		parts := strings.SplitN(strings.TrimPrefix(line, "diff --git a/"), " b/", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		for _, path := range parts {
+			if !seen[path] {
+				seen[path] = true
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
 }
 
 func failedWorkspace(err error) Result {
