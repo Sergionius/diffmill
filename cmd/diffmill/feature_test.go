@@ -157,13 +157,19 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	if actors.plans[0].Task != "Добавить приветствие по имени" || actors.plans[0].Workdir != dir {
 		t.Fatalf("bad plan request: %+v", actors.plans[0])
 	}
-	if actors.devs[1].Reason != "missing greeting" || actors.devs[2].Reason != "Добавить !" {
-		t.Fatalf("reasons: %q, %q", actors.devs[1].Reason, actors.devs[2].Reason)
+	// The fix after the failed check carries the bounded check context with
+	// the actual argv, exit and the assembled diagnostics, and no findings.
+	checkFix := actors.devs[1].FixContext
+	if checkFix == nil || checkFix.Check == nil || len(checkFix.Findings) != 0 || checkFix.Check.ExitCode != 1 || checkFix.Check.Diagnostics != "missing greeting" {
+		t.Fatalf("check fix context=%+v", checkFix)
 	}
-	// The check-failure fix context names the command that produced the
-	// failure.
-	if !reflect.DeepEqual(actors.devs[1].FixContext.Check.Argv, []string{"diffmill-test", "check-greeting"}) {
-		t.Fatalf("fix context argv=%v", actors.devs[1].FixContext.Check.Argv)
+	if !reflect.DeepEqual(checkFix.Check.Argv, []string{"diffmill-test", "check-greeting"}) {
+		t.Fatalf("fix context argv=%v", checkFix.Check.Argv)
+	}
+	// The fix after the review carries only the current findings.
+	reviewFix := actors.devs[2].FixContext
+	if reviewFix == nil || reviewFix.Check != nil || !reflect.DeepEqual(reviewFix.Findings, []string{"Добавить !"}) {
+		t.Fatalf("review fix context=%+v", reviewFix)
 	}
 	if !strings.Contains(actors.devs[1].Diff, "Ada") || !strings.Contains(actors.devs[2].Diff, "hello Ada") || actors.devs[2].Task == "" || actors.devs[2].Plan == "" {
 		t.Fatalf("incomplete fix context: %+v", actors.devs[2])

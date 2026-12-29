@@ -13,11 +13,12 @@ func TestReportDoesNotLeakDiagnostics(t *testing.T) {
 		State:  domain.Failed,
 		Reason: "check failed",
 		History: []engine.StageRecord{{Stage: "check", Attempt: 1, Check: &engine.CheckResult{
-			ExitCode: 1, Diagnostics: "TOKEN=synthetic-secret",
+			ExitCode: 1, Stdout: "RAW-STDOUT-TOKEN", Stderr: "RAW-STDERR-TOKEN", Diagnostics: "TOKEN=synthetic-secret",
 		}}},
 	}
 	output := Report(result)
-	if strings.Contains(output, "synthetic-secret") || strings.Contains(output, "TOKEN=") {
+	if strings.Contains(output, "synthetic-secret") || strings.Contains(output, "TOKEN=") ||
+		strings.Contains(output, "RAW-STDOUT-TOKEN") || strings.Contains(output, "RAW-STDERR-TOKEN") {
 		t.Fatalf("report leaked diagnostics: %q", output)
 	}
 	if !strings.Contains(output, "state: failed") || !strings.Contains(output, "checks: failed exit=1") {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
@@ -125,7 +126,9 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				// checks.
 				return Result{State: domain.Failed, Reason: "check failed"}
 			}
-			check = normalizeCheck(check)
+			// The original result of the executed command is kept in the run
+			// history; any bounded view for the executor is derived from it
+			// separately and never aliases this record.
 			check.Argv = append([]string(nil), spec.Argv...)
 			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check, Snapshot: expected.ID})
 			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
@@ -144,7 +147,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			if !req.Policy.CanFix(fixes) {
 				return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
 			}
-			result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Check: failure}, &fixes, &history)
+			result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, &FixContext{Check: boundedFailure(*failure)}, &fixes, &history)
 			if terminal {
 				return result
 			}
@@ -211,7 +214,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if !req.Policy.CanFix(fixes) {
 			return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Findings: review.Findings}, &fixes, &history)
+		result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, &FixContext{Findings: append([]string(nil), review.Findings...)}, &fixes, &history)
 		if terminal {
 			result.Review = &review
 			return result
@@ -222,21 +225,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 // fix hands the attempt context to the next writing attempt. Progress is
 // measured against expected, the last confirmed snapshot of the previous
 // attempt; no replacement snapshot is captured before the executor runs.
-func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan string, comparison Comparison, expected Snapshot, reason FixReason, fixes *int, history *[]StageRecord) (Result, bool) {
+func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan string, comparison Comparison, expected Snapshot, reason *FixContext, fixes *int, history *[]StageRecord) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
 	(*fixes)++
-	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: *fixes}
-	if reason.Check != nil {
-		request.Reason = reason.Check.Diagnostics
-		check := *reason.Check
-		check.Argv = append([]string(nil), check.Argv...)
-		request.FixContext = &FixContext{Check: &check}
-	} else {
-		request.Reason = strings.Join(reason.Findings, "\n")
-		request.FixContext = &FixContext{Findings: append([]string(nil), reason.Findings...)}
-	}
+	// The structured fix context is the single reason channel: the original
+	// task, plan, fix number and the full current diff are repeated on every
+	// attempt, and the bounded context never aliases the run history.
+	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: *fixes, FixContext: reason}
 	if _, err := deps.Developer.Develop(ctx, request); err != nil {
 		return terminalError(err, "fix failed"), true
 	}
@@ -284,9 +281,50 @@ func stableStage(ctx context.Context, dir string, baseline Baseline, expected Sn
 
 const maxDiagnosticsBytes = 16 * 1024
 
-func normalizeCheck(check CheckResult) CheckResult {
-	check.Diagnostics = tail(check.Diagnostics, maxDiagnosticsBytes)
-	return check
+// boundedFailure derives the minimal executor-facing context of one failed
+// check from its full result: the actual argv, the exit code and the tail
+// of the diagnostics. The raw stdout and stderr never leave the history.
+func boundedFailure(check CheckResult) *CheckFailure {
+	diagnostics := check.Diagnostics
+	if strings.TrimSpace(diagnostics) == "" {
+		// The adapter is not required to prefill the auxiliary diagnostics
+		// field: the useful message is assembled from the available output
+		// streams, stderr last so an error at the end survives the tail.
+		diagnostics = streamDiagnostics(check.Stdout, check.Stderr)
+	}
+	return &CheckFailure{
+		Argv:        append([]string(nil), check.Argv...),
+		ExitCode:    check.ExitCode,
+		Diagnostics: utf8Tail(diagnostics, maxDiagnosticsBytes),
+	}
+}
+
+// streamDiagnostics joins the available command output streams into one
+// diagnostic text, stdout first and stderr last.
+func streamDiagnostics(stdout, stderr string) string {
+	var b strings.Builder
+	for _, stream := range []string{stdout, stderr} {
+		if s := strings.TrimSpace(stream); s != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(s)
+		}
+	}
+	return b.String()
+}
+
+// utf8Tail returns at most maxBytes trailing bytes of value without
+// splitting a multibyte UTF-8 character at the cut.
+func utf8Tail(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := len(value) - maxBytes
+	for cut < len(value) && !utf8.RuneStart(value[cut]) {
+		cut++
+	}
+	return value[cut:]
 }
 
 func checkDomains(checks []CheckResult) []domain.Check {
@@ -295,13 +333,6 @@ func checkDomains(checks []CheckResult) []domain.Check {
 		result = append(result, domain.Check{ExitCode: check.ExitCode, Skipped: check.Skipped})
 	}
 	return result
-}
-
-func tail(value string, maxBytes int) string {
-	if len(value) <= maxBytes {
-		return value
-	}
-	return value[len(value)-maxBytes:]
 }
 
 func failedWorkspace(err error) Result {

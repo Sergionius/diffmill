@@ -17,21 +17,33 @@ const (
 type PlanRequest struct{ Task, Workdir string }
 type PlanResult struct{ Plan string }
 type DeveloperRequest struct {
-	Task, Plan, Workdir, Diff, Reason string
-	Phase                             DevelopmentPhase
-	Attempt                           int
-	FixContext                        *FixContext
+	Task, Plan, Workdir, Diff string
+	Phase                     DevelopmentPhase
+	Attempt                   int
+	// FixContext is the single reason channel for a fix attempt: either the
+	// bounded failure of a check command or the current review findings —
+	// never both at once. There is no separate textual reason field that
+	// could drift away from it.
+	FixContext *FixContext
 }
 
+// CheckFailure is the minimal executor-facing context of one failed check
+// command: the actual argv, the exit code and the tail of the assembled
+// diagnostics. It never carries the raw stdout and stderr of the command;
+// the full result of the executed command stays in the run history.
+type CheckFailure struct {
+	Argv        []string
+	ExitCode    int
+	Diagnostics string
+}
+
+// FixContext is the single unambiguous reason handed to the executor for a
+// fix attempt: a bounded failed-check context or current review findings.
 type FixContext struct {
-	Check    *CheckResult
+	Check    *CheckFailure
 	Findings []string
 }
 
-type FixReason struct {
-	Check    *CheckResult
-	Findings []string
-}
 type DeveloperResult struct{}
 
 // CheckSpec is one explicitly configured check command. The configured

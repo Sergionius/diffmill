@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
@@ -95,11 +97,40 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 	}
 }
 
-func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
+// collectStrings walks a value recursively and collects every string it
+// contains, so no text field of a delivered context can hide a limit
+// bypass from the test.
+func collectStrings(v reflect.Value, out *[]string) {
+	switch v.Kind() {
+	case reflect.String:
+		*out = append(*out, v.String())
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			collectStrings(v.Elem(), out)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			collectStrings(v.Index(i), out)
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			collectStrings(v.Field(i), out)
+		}
+	case reflect.Map:
+		for _, key := range v.MapKeys() {
+			collectStrings(key, out)
+			collectStrings(v.MapIndex(key), out)
+		}
+	}
+}
+
+// A mixed chain proves each fix receives exactly its own reason: the
+// bounded failed-check context after the check, only the current findings
+// after the review, and never a stale mixture of both.
+func TestRunMixedChainPassesExactReasonForEachFix(t *testing.T) {
 	workspace := &memoryWorkspace{}
 	var development []DeveloperRequest
-	checkCalls := 0
-	long := strings.Repeat("x", maxDiagnosticsBytes+10)
+	var reviewed []ReviewRequest
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(2)}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
@@ -108,33 +139,211 @@ func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
-			checkCalls++
-			if checkCalls == 1 {
-				return CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 1, Diagnostics: long}, nil
+			if len(development) == 1 {
+				return CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 1, Stderr: "compile error: undefined: Ada"}, nil
 			}
 			return CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 0}, nil
 		}),
 		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test", "./..."}}},
-		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
-			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["new finding"]}`}, nil
+		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
+			reviewed = append(reviewed, req)
+			if len(reviewed) == 1 {
+				return ReviewResult{Raw: `{"verdict":"request-changes","findings":["переименовать переменную"]}`}, nil
+			}
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
 		Workspace: workspace,
 	})
-	if result.State != domain.Rejected || len(development) != 3 {
+	// check → fix → check → review → fix → check → review: every stage ran
+	// and the run ends accepted.
+	if result.State != domain.Accepted || len(development) != 3 || len(reviewed) != 2 {
+		t.Fatalf("result=%+v development=%d reviewed=%d", result.State, len(development), len(reviewed))
+	}
+	// Fix after the failed check: the actual argv, exit and the tail of the
+	// actual diagnostics, without any review findings.
+	checkFix := development[1]
+	if checkFix.Phase != Fix || checkFix.Attempt != 1 || checkFix.FixContext == nil || checkFix.FixContext.Check == nil || len(checkFix.FixContext.Findings) != 0 {
+		t.Fatalf("check fix=%+v", checkFix)
+	}
+	if strings.Join(checkFix.FixContext.Check.Argv, " ") != "go test ./..." || checkFix.FixContext.Check.ExitCode != 1 ||
+		!strings.Contains(checkFix.FixContext.Check.Diagnostics, "compile error: undefined: Ada") {
+		t.Fatalf("check context=%+v", checkFix.FixContext.Check)
+	}
+	// Fix after the review: only the current findings, no check diagnostics.
+	reviewFix := development[2]
+	if reviewFix.Phase != Fix || reviewFix.Attempt != 2 || reviewFix.FixContext == nil || reviewFix.FixContext.Check != nil ||
+		strings.Join(reviewFix.FixContext.Findings, "|") != "переименовать переменную" {
+		t.Fatalf("review fix=%+v", reviewFix)
+	}
+	var stringsInContext []string
+	collectStrings(reflect.ValueOf(reviewFix), &stringsInContext)
+	for _, s := range stringsInContext {
+		if strings.Contains(s, "compile error") {
+			t.Fatalf("stale check diagnostics leaked into review fix: %q", s)
+		}
+	}
+	// The original task, plan and the full current diff are repeated on
+	// every new fix attempt (the initial implement call precedes any diff).
+	for i, req := range development {
+		if i == 0 {
+			continue
+		}
+		if req.Task != "task" || req.Plan != "plan" || req.Diff == "" {
+			t.Fatalf("development %d lost the attempt context: %+v", i, req)
+		}
+	}
+	// The run history keeps the original failed result with its raw stream.
+	for _, record := range result.History {
+		if record.Stage == "check" && record.Check != nil && record.Check.ExitCode == 1 {
+			if record.Check.Stderr != "compile error: undefined: Ada" || record.Check.Diagnostics != "" {
+				t.Fatalf("history record=%+v", record.Check)
+			}
+		}
+	}
+}
+
+// A check failure whose message lives only on the output streams must
+// reach the fix context even though the auxiliary Diagnostics field is
+// left unfilled by the adapter.
+func TestRunAssemblesFixDiagnosticsFromStreamsWhenAuxiliaryFieldEmpty(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var development []DeveloperRequest
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			workspace.write(fmt.Sprintf("v%d", len(development)+1))
+			development = append(development, req)
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			if len(development) == 1 {
+				return CheckResult{Argv: []string{"go", "build"}, ExitCode: 1, Stdout: "building ./...\n", Stderr: "fatal error: module not found"}, nil
+			}
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "build", Argv: []string{"go", "build"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Accepted || len(development) != 2 {
 		t.Fatalf("result=%+v development=%d", result, len(development))
 	}
-	failure := development[1]
-	if failure.FixContext == nil || failure.FixContext.Check == nil || len(failure.FixContext.Check.Diagnostics) != maxDiagnosticsBytes {
-		t.Fatalf("bounded check context missing: %+v", failure.FixContext)
+	failure := development[1].FixContext.Check
+	if failure == nil || failure.ExitCode != 1 || strings.Join(failure.Argv, " ") != "go build" {
+		t.Fatalf("fix context=%+v", failure)
 	}
-	if strings.Join(failure.FixContext.Check.Argv, " ") != "go test ./..." || failure.FixContext.Check.ExitCode != 1 {
-		t.Fatalf("check context incomplete: %+v", failure.FixContext.Check)
+	if got, want := failure.Diagnostics, "building ./...\nfatal error: module not found"; got != want {
+		t.Fatalf("diagnostics=%q, want %q", got, want)
 	}
-	if development[2].FixContext == nil || strings.Join(development[2].FixContext.Findings, "\n") != "new finding" || development[2].FixContext.Check != nil {
-		t.Fatalf("stale check context leaked into review fix: %+v", development[2].FixContext)
+}
+
+// The full check result with its raw streams stays in the run history; the
+// executor receives a bounded context whose every text field respects the
+// 16 KiB limit, and forming or mutating it never alters the history.
+func TestRunKeepsRawHistoryAndBoundedExecutorContext(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var development []DeveloperRequest
+	stdout := "stdout " + strings.Repeat("o", 20*1024)
+	stderr := "stderr " + strings.Repeat("e", 20*1024) + " compiler error: undefined: Ada"
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			workspace.write(fmt.Sprintf("v%d", len(development)+1))
+			development = append(development, req)
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			if len(development) == 1 {
+				return CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 1, Stdout: stdout, Stderr: stderr}, nil
+			}
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test", "./..."}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Accepted || len(development) != 2 {
+		t.Fatalf("result=%+v development=%d", result, len(development))
 	}
-	if strings.Contains(development[2].Reason, long) || development[2].Reason != "new finding" {
-		t.Fatalf("stale reason leaked: %q", development[2].Reason)
+	// The delivered context keeps the actual argv and exit and the tail of
+	// the diagnostics ending with the compiler message.
+	failure := development[1].FixContext.Check
+	if failure == nil || failure.ExitCode != 1 || strings.Join(failure.Argv, " ") != "go test ./..." {
+		t.Fatalf("fix context=%+v", failure)
+	}
+	if len(failure.Diagnostics) != maxDiagnosticsBytes || !strings.HasSuffix(failure.Diagnostics, "compiler error: undefined: Ada") {
+		t.Fatalf("diagnostics len=%d tail=%q", len(failure.Diagnostics), failure.Diagnostics[max(0, len(failure.Diagnostics)-80):])
+	}
+	// No text field of the delivered context bypasses the size limit or
+	// carries one of the full unbounded streams.
+	var stringsInContext []string
+	collectStrings(reflect.ValueOf(development[1]), &stringsInContext)
+	for _, s := range stringsInContext {
+		if len(s) > maxDiagnosticsBytes {
+			t.Fatalf("context string of len %d bypasses the limit", len(s))
+		}
+		if strings.Contains(s, stdout) || strings.Contains(s, stderr) {
+			t.Fatalf("raw stream data leaked into the context: %.80q", s)
+		}
+	}
+	// The history record of the failed check keeps the original result untouched.
+	var checkRecord *CheckResult
+	for i := range result.History {
+		if result.History[i].Stage == "check" && result.History[i].Check != nil && result.History[i].Check.ExitCode == 1 {
+			checkRecord = result.History[i].Check
+			break
+		}
+	}
+	if checkRecord == nil || checkRecord.Stdout != stdout || checkRecord.Stderr != stderr || checkRecord.Diagnostics != "" {
+		t.Fatalf("history lost the original result: %+v", checkRecord)
+	}
+	// Mutating the delivered context must not change the history record.
+	failure.Diagnostics = "tampered"
+	failure.Argv[0] = "tampered"
+	failure.ExitCode = 0
+	if checkRecord.Stdout != stdout || checkRecord.Stderr != stderr || strings.Join(checkRecord.Argv, " ") != "go test ./..." || checkRecord.ExitCode != 1 {
+		t.Fatalf("history changed through the fix context: %+v", checkRecord)
+	}
+}
+
+// The 16 KiB tail must never split a multibyte UTF-8 character at the cut.
+func TestRunUtf8TailStaysValidAtLimitBoundary(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var development []DeveloperRequest
+	// Three-byte runes: the byte limit falls inside a rune.
+	diagnostics := strings.Repeat("€", 6000) + "END"
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			workspace.write(fmt.Sprintf("v%d", len(development)+1))
+			development = append(development, req)
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			if len(development) == 1 {
+				return CheckResult{ExitCode: 1, Diagnostics: diagnostics}, nil
+			}
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Accepted || len(development) != 2 {
+		t.Fatalf("result=%+v development=%d", result, len(development))
+	}
+	got := development[1].FixContext.Check.Diagnostics
+	if !utf8.ValidString(got) || len(got) > maxDiagnosticsBytes || strings.ContainsRune(got, '\uFFFD') {
+		t.Fatalf("invalid tail: valid=%v len=%d", utf8.ValidString(got), len(got))
+	}
+	if !strings.HasSuffix(diagnostics, got) || !strings.HasSuffix(got, "END") {
+		t.Fatalf("tail is not a suffix of the original: %q", got[max(0, len(got)-40):])
 	}
 }
 
