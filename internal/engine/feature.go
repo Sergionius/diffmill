@@ -27,13 +27,14 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		return failedWorkspace(err)
 	}
 	plan, err := deps.Planner.Plan(ctx, PlanRequest{Task: req.Task, Workdir: req.Workdir})
-	if err != nil || strings.TrimSpace(plan.Plan) == "" {
+	planText := strings.TrimSpace(plan.Plan)
+	if err != nil || planText == "" {
 		return Result{State: domain.Failed, Reason: "planning failed"}
 	}
 	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
 		return failedWorkspace(err)
 	}
-	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Phase: Implement}); err != nil {
+	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Phase: Implement}); err != nil {
 		return Result{State: domain.Failed, Reason: "implementation failed"}
 	}
 	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
@@ -41,6 +42,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 	}
 
 	fixes := 0
+	var history []attemptRecord
 	for {
 		if err := ctx.Err(); err != nil {
 			return Result{State: domain.Interrupted, Reason: err.Error()}
@@ -64,6 +66,8 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "check failed"}
 		}
+		check = normalizeCheck(check)
+		history = append(history, attemptRecord{Check: &check})
 		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
@@ -71,14 +75,14 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 			if !req.Policy.CanFix(fixes) {
 				return Result{State: domain.Rejected, Diff: diff, Reason: "fix limit reached"}
 			}
-			result, terminal := fix(ctx, req, deps, baseline, plan.Plan, diff, check.Diagnostics, &fixes)
+			result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Check: &check}, &fixes)
 			if terminal {
 				return result
 			}
 			continue
 		}
 
-		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Diff: diff, Checks: []CheckResult{check}})
+		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: diff, Checks: []CheckResult{check}})
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "review failed"}
 		}
@@ -89,6 +93,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "invalid review"}
 		}
+		history = append(history, attemptRecord{Review: &review})
 		if review.Verdict == domain.Approve {
 			currentSnapshot, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 			if err != nil {
@@ -106,7 +111,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		if !req.Policy.CanFix(fixes) {
 			return Result{State: domain.Rejected, Diff: diff, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, plan.Plan, diff, strings.Join(review.Findings, "\n"), &fixes)
+		result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Findings: review.Findings}, &fixes)
 		if terminal {
 			result.Review = &review
 			return result
@@ -114,13 +119,23 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 	}
 }
 
-func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff, reason string, fixes *int) (Result, bool) {
+func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff string, reason FixReason, fixes *int) (Result, bool) {
 	before, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 	if err != nil {
 		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
 	}
 	(*fixes)++
-	if _, err := deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: diff, Reason: reason, Phase: Fix, Attempt: *fixes}); err != nil {
+	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: diff, Phase: Fix, Attempt: *fixes}
+	if reason.Check != nil {
+		request.Reason = reason.Check.Diagnostics
+		check := *reason.Check
+		check.Argv = append([]string(nil), check.Argv...)
+		request.FixContext = &FixContext{Check: &check}
+	} else {
+		request.Reason = strings.Join(reason.Findings, "\n")
+		request.FixContext = &FixContext{Findings: append([]string(nil), reason.Findings...)}
+	}
+	if _, err := deps.Developer.Develop(ctx, request); err != nil {
 		return Result{State: domain.Failed, Reason: "fix failed"}, true
 	}
 	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
@@ -162,6 +177,25 @@ func stableStage(ctx context.Context, dir string, baseline Baseline, expected Sn
 		return errors.New("workspace files changed unexpectedly")
 	}
 	return nil
+}
+
+type attemptRecord struct {
+	Check  *CheckResult
+	Review *domain.Review
+}
+
+const maxDiagnosticsBytes = 16 * 1024
+
+func normalizeCheck(check CheckResult) CheckResult {
+	check.Diagnostics = tail(check.Diagnostics, maxDiagnosticsBytes)
+	return check
+}
+
+func tail(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	return value[len(value)-maxBytes:]
 }
 
 func failedWorkspace(err error) Result {

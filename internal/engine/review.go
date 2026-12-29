@@ -1,26 +1,40 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
 func parseReview(raw string) (domain.Review, error) {
-	var wire struct {
-		Verdict  string   `json:"verdict"`
-		Findings []string `json:"findings"`
+	if len(bytes.TrimSpace([]byte(raw))) == 0 {
+		return domain.Review{}, fmt.Errorf("invalid review: empty response")
 	}
-	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+	var wire struct {
+		Verdict  *string   `json:"verdict"`
+		Findings *[]string `json:"findings"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
 		return domain.Review{}, fmt.Errorf("invalid review: %w", err)
 	}
-	var extra map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &extra); err != nil || len(extra) != 2 || extra["verdict"] == nil || extra["findings"] == nil {
-		return domain.Review{}, fmt.Errorf("invalid review fields")
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return domain.Review{}, fmt.Errorf("invalid review: multiple JSON values")
+		}
+		return domain.Review{}, fmt.Errorf("invalid review: trailing data")
 	}
-	r := domain.Review{Verdict: domain.Verdict(wire.Verdict), Findings: wire.Findings}
-	if !r.Valid() {
-		return domain.Review{}, fmt.Errorf("invalid review verdict")
+	if wire.Verdict == nil || wire.Findings == nil {
+		return domain.Review{}, fmt.Errorf("invalid review: required fields missing or null")
+	}
+	r := domain.Review{Verdict: domain.Verdict(*wire.Verdict), Findings: *wire.Findings}
+	if err := r.Validate(); err != nil {
+		return domain.Review{}, err
 	}
 	return r, nil
 }

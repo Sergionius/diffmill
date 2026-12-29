@@ -18,6 +18,17 @@ type DeveloperRequest struct {
 	Task, Plan, Workdir, Diff, Reason string
 	Phase                             DevelopmentPhase
 	Attempt                           int
+	FixContext                        *FixContext
+}
+
+type FixContext struct {
+	Check    *CheckResult
+	Findings []string
+}
+
+type FixReason struct {
+	Check    *CheckResult
+	Findings []string
 }
 type DeveloperResult struct{}
 type CheckRequest struct {
@@ -25,6 +36,7 @@ type CheckRequest struct {
 	Diff    string
 }
 type CheckResult struct {
+	Argv        []string
 	ExitCode    int
 	Diagnostics string
 	Skipped     bool
