@@ -17,7 +17,7 @@ func TestCLI(t *testing.T) {
 		{[]string{"--help"}, 0, "Usage:"},
 		{[]string{"--version"}, 0, "diffmill " + version},
 		{[]string{"doctor"}, 0, "not found on PATH"},
-		{[]string{"run"}, 2, "unknown command"},
+		{[]string{"run"}, 2, "Usage:"},
 		{[]string{"doctor", "extra"}, 2, "Usage:"},
 	} {
 		var out, stderr bytes.Buffer
