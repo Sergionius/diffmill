@@ -167,6 +167,168 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	}
 }
 
+func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
+	dir := newFeatureRepository(t)
+	for _, rel := range []string{"svc/api.txt", "svc/nested/launch.txt", "app/ui.txt"} {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(t, dir, "add", "svc", "app")
+	runGit(t, dir, "commit", "-q", "-m", "modules")
+	nested := filepath.Join(dir, "svc", "nested")
+
+	foreign := filepath.Join(dir, ".git", "foreign-index")
+	if err := os.WriteFile(foreign, []byte("not a real index\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	foreignBefore, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Planted environment is visible to the production Git adapter used by
+	// the engine run below; it must not leak into any Git operation.
+	t.Setenv("GIT_INDEX_FILE", foreign)
+
+	headBefore := string(runGitOutput(t, dir, "rev-parse", "HEAD"))
+	treeBefore := string(runGitOutput(t, dir, "write-tree"))
+
+	actors := &featureActors{}
+	var reviewDiffs []string
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
+			actors.calls = append(actors.calls, "plan")
+			return engine.PlanResult{Plan: "Update both modules"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			actors.calls = append(actors.calls, "implement")
+			// Changes land in the launch directory and in a sibling of it.
+			if err := os.WriteFile(filepath.Join(dir, "svc", "api.txt"), []byte("api v2\n"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			if err := os.WriteFile(filepath.Join(dir, "app", "ui.txt"), []byte("ui v2\n"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			return engine.DeveloperResult{}, nil
+		}),
+		Checker: checkerFunc(func(ctx context.Context, req engine.CheckRequest) (engine.CheckResult, error) {
+			actors.calls = append(actors.calls, "check")
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			actors.calls = append(actors.calls, "review")
+			reviewDiffs = append(reviewDiffs, req.Diff)
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update both modules"}, nested, &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: accepted") {
+		t.Fatalf("report=%q", out.String())
+	}
+	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review"; got != want {
+		t.Fatalf("calls=%q, want %q", got, want)
+	}
+	if len(reviewDiffs) != 1 {
+		t.Fatalf("reviews=%d", len(reviewDiffs))
+	}
+	// The change outside the original subdirectory is captured and approved.
+	for _, path := range []string{"svc/api.txt", "app/ui.txt"} {
+		if !strings.Contains(reviewDiffs[0], path) {
+			t.Fatalf("review diff misses %s outside the launch directory: %q", path, reviewDiffs[0])
+		}
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "app", "ui.txt"))); got != "ui v2\n" {
+		t.Fatalf("sibling content=%q", got)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "svc", "api.txt"))); got != "api v2\n" {
+		t.Fatalf("nested content=%q", got)
+	}
+	if headAfter := string(runGitOutput(t, dir, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("HEAD changed: before=%q after=%q", headBefore, headAfter)
+	}
+	if treeAfter := string(runGitOutput(t, dir, "write-tree")); treeAfter != treeBefore {
+		t.Fatalf("real index changed: before=%q after=%q", treeBefore, treeAfter)
+	}
+	foreignAfter, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(foreignBefore, foreignAfter) {
+		t.Fatal("planted foreign index was modified by the run")
+	}
+}
+
+func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
+	dir := newFeatureRepository(t)
+	if err := os.MkdirAll(filepath.Join(dir, "svc", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "svc", "nested", "launch.txt"), []byte("launch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "svc")
+	runGit(t, dir, "commit", "-q", "-m", "modules")
+	nested := filepath.Join(dir, "svc", "nested")
+	// Pre-existing modifications in directories outside the launch subtree.
+	if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app", "untracked.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	actors := &featureActors{}
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
+			actors.calls = append(actors.calls, "plan")
+			return engine.PlanResult{Plan: "Should never run"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			actors.calls = append(actors.calls, "implement")
+			return engine.DeveloperResult{}, nil
+		}),
+		Checker: checkerFunc(func(ctx context.Context, req engine.CheckRequest) (engine.CheckResult, error) {
+			actors.calls = append(actors.calls, "check")
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			actors.calls = append(actors.calls, "review")
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update modules"}, nested, &out, &errOut, deps)
+	if code != 1 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "reason: workspace unavailable") {
+		t.Fatalf("report=%q", out.String())
+	}
+	if len(actors.calls) != 0 {
+		t.Fatalf("actors were invoked despite dirty neighbors: %v", actors.calls)
+	}
+	// Pre-existing changes are preserved, not rolled back.
+	if got := string(mustRead(t, filepath.Join(dir, "greeting.txt"))); got != "tampered\n" {
+		t.Fatalf("pre-existing change lost: %q", got)
+	}
+	if status := strings.TrimSpace(string(runGitOutput(t, dir, "status", "--porcelain=v1", "--untracked-files=all"))); !strings.Contains(status, "M greeting.txt") || !strings.Contains(status, "app/untracked.txt") {
+		t.Fatalf("unexpected status: %q", status)
+	}
+}
+
 type plannerFunc func(context.Context, engine.PlanRequest) (engine.PlanResult, error)
 
 func (f plannerFunc) Plan(ctx context.Context, r engine.PlanRequest) (engine.PlanResult, error) {

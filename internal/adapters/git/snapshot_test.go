@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Sergionius/diffmill/internal/engine"
@@ -23,11 +24,11 @@ func TestSnapshotDoesNotModifyRealIndex(t *testing.T) {
 	if _, err := ws.Snapshot(context.Background(), dir, base); err != nil {
 		t.Fatal(err)
 	}
-	indexAfter, err := command(context.Background(), dir, nil, "write-tree")
+	indexAfter, _, err := command(context.Background(), dir, nil, "write-tree")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if indexBefore != indexAfter[:len(indexBefore)] {
+	if indexBefore != strings.TrimSpace(indexAfter) {
 		t.Fatalf("real index changed: before=%q after=%q", indexBefore, indexAfter)
 	}
 }

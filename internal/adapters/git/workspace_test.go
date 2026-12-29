@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -33,7 +34,7 @@ func TestBaselineRejectsInvalidAndDirtyRepositories(t *testing.T) {
 	}
 	t.Run("operation in progress", func(t *testing.T) {
 		dir := gitTestRepo(t)
-		gitDir, err := command(ctx, dir, nil, "rev-parse", "--git-dir")
+		gitDir, _, err := command(ctx, dir, nil, "rev-parse", "--git-dir")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,6 +108,212 @@ func TestVerifyDetectsHEADBranchAndIndexChanges(t *testing.T) {
 	gitTest(t, dir, "add", "greeting.txt")
 	if err := ws.Verify(ctx, dir, base); err == nil {
 		t.Fatal("expected index change")
+	}
+}
+
+// gitMultiDirRepo builds a repository with committed content in several
+// sibling directories and returns its root together with a tracked nested
+// directory to launch from.
+func gitMultiDirRepo(t *testing.T) (dir, nested string) {
+	t.Helper()
+	dir = gitTestRepo(t)
+	for _, rel := range []string{"svc/api.txt", "svc/nested/launch.txt", "app/ui.txt", "web/index.html"} {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitTest(t, dir, "add", "svc", "app", "web")
+	gitTest(t, dir, "commit", "-q", "-m", "modules")
+	return dir, filepath.Join(dir, "svc", "nested")
+}
+
+func TestAdapterControlsWholeRepositoryFromNestedDirectory(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir, nested := gitMultiDirRepo(t)
+
+	base, err := ws.Baseline(ctx, nested)
+	if err != nil {
+		t.Fatalf("baseline from nested directory: %v", err)
+	}
+	if err := ws.Verify(ctx, nested, base); err != nil {
+		t.Fatalf("verify from nested directory: %v", err)
+	}
+	// Changes in several sibling directories, including outside svc/.
+	if err := os.WriteFile(filepath.Join(dir, "svc", "api.txt"), []byte("api v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app", "extra.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "web", "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, nested, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := ws.Diff(ctx, nested, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ID == base.Index {
+		t.Fatal("snapshot ignored working copy changes")
+	}
+	for _, path := range []string{"svc/api.txt", "app/extra.txt", "web/index.html"} {
+		if !strings.Contains(diff, path) {
+			t.Fatalf("diff misses %s from a sibling directory: %q", path, diff)
+		}
+	}
+
+	t.Run("change outside launch directory is detected", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, "app", "ui.txt"), []byte("ui v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		after, err := ws.Snapshot(ctx, nested, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.ID == snapshot.ID {
+			t.Fatal("change outside the launch subdirectory was not detected")
+		}
+		outside, err := ws.Diff(ctx, nested, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(outside, "app/ui.txt") {
+			t.Fatalf("diff misses change outside the launch directory: %q", outside)
+		}
+	})
+}
+
+func TestBaselineRejectsPreexistingChangeOutsideLaunchDirectory(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	t.Run("modified tracked neighbor", func(t *testing.T) {
+		dir, nested := gitMultiDirRepo(t)
+		if err := os.WriteFile(filepath.Join(dir, "app", "ui.txt"), []byte("tampered\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.Baseline(ctx, nested); err == nil {
+			t.Fatal("expected dirty neighbor directory to reject baseline")
+		}
+	})
+	t.Run("untracked neighbor", func(t *testing.T) {
+		dir, nested := gitMultiDirRepo(t)
+		if err := os.WriteFile(filepath.Join(dir, "app", "untracked.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.Baseline(ctx, nested); err == nil {
+			t.Fatal("expected untracked neighbor file to reject baseline")
+		}
+	})
+}
+
+func TestAdapterIgnoresPlantedIndexEnvironment(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	foreign := filepath.Join(dir, ".git", "foreign-index")
+	if err := os.WriteFile(foreign, []byte("not a real index\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	foreignBefore, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The planted variable is visible to the production adapter through the
+	// process environment; the adapter must never use or modify it.
+	t.Setenv("GIT_INDEX_FILE", foreign)
+
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatalf("baseline under planted GIT_INDEX_FILE: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := ws.Diff(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ID == base.Index || !strings.Contains(diff, "new.txt") {
+		t.Fatalf("snapshot did not capture the working copy under planted environment: %q", diff)
+	}
+	indexAfter, _, err := command(ctx, dir, nil, "write-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Index != strings.TrimSpace(indexAfter) {
+		t.Fatalf("real index changed: before=%q after=%q", base.Index, indexAfter)
+	}
+	foreignAfter, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(foreignBefore, foreignAfter) {
+		t.Fatal("planted foreign index was modified by adapter operations")
+	}
+}
+
+func TestGitWarningsOnStderrDoNotPolluteAdapterOutput(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	// GIT_TRACE makes every Git command emit diagnostics on stderr while
+	// still succeeding; identifiers and diffs must stay clean.
+	t.Setenv("GIT_TRACE", "1")
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(base.Head, "trace:") || strings.Contains(base.Branch, "trace:") || strings.Contains(base.Index, "trace:") {
+		t.Fatalf("stderr trace polluted baseline: %+v", base)
+	}
+	if len(base.Head) != 40 || len(base.Index) != 40 {
+		t.Fatalf("stderr trace polluted baseline identifiers: %+v", base)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(snapshot.ID, "trace:") || len(snapshot.ID) != 40 {
+		t.Fatalf("stderr trace polluted snapshot id: %q", snapshot.ID)
+	}
+	diff, err := ws.Diff(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(diff, "trace:") {
+		t.Fatalf("stderr trace polluted diff: %q", diff)
+	}
+}
+
+func TestBaselineAllowsDetachedHead(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	gitTest(t, dir, "checkout", "-q", "--detach", "HEAD")
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatalf("detached head must be a valid baseline state: %v", err)
+	}
+	if base.Branch != "" {
+		t.Fatalf("detached head reported branch %q", base.Branch)
+	}
+	if err := ws.Verify(ctx, dir, base); err != nil {
+		t.Fatalf("verify with detached head: %v", err)
 	}
 }
 
