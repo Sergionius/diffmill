@@ -23,6 +23,59 @@ type featureActors struct {
 	reviews []string
 }
 
+func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
+	dir := newFeatureRepository(t)
+	workspace := git.Workspace{}
+	baseline, err := workspace.Baseline(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "first.txt"), []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first, err := workspace.Snapshot(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "second.txt"), []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := workspace.Diff(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID == baseline.Index || second == "" || !strings.Contains(second, "first.txt") || !strings.Contains(second, "second.txt") {
+		t.Fatalf("baseline was not preserved: first=%q diff=%q", first.ID, second)
+	}
+}
+
+func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
+	dir := newFeatureRepository(t)
+	workspace := git.Workspace{}
+	baseline, err := workspace.Baseline(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "changed.txt"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := workspace.Snapshot(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := workspace.Snapshot(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := workspace.Diff(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.ID != after.ID || diff == "" {
+		t.Fatalf("expected unchanged attempt with non-empty baseline diff: before=%q after=%q diff=%q", before.ID, after.ID, diff)
+	}
+}
+
 func TestFeatureFixesThenApproves(t *testing.T) {
 	dir := newFeatureRepository(t)
 	actors := &featureActors{}

@@ -16,6 +16,7 @@ type Checker interface {
 }
 type Workspace interface {
 	Baseline(context.Context, string) (Baseline, error)
+	Verify(context.Context, string, Baseline) error
 	Snapshot(context.Context, string, Baseline) (Snapshot, error)
 	Diff(context.Context, string, Baseline) (string, error)
 	Unchanged(context.Context, string, Baseline) (bool, error)

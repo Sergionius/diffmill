@@ -23,19 +23,30 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 	if err != nil {
 		return Result{State: domain.Failed, Reason: "workspace unavailable"}
 	}
+	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
+		return failedWorkspace(err)
+	}
 	plan, err := deps.Planner.Plan(ctx, PlanRequest{Task: req.Task, Workdir: req.Workdir})
 	if err != nil || strings.TrimSpace(plan.Plan) == "" {
 		return Result{State: domain.Failed, Reason: "planning failed"}
 	}
+	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
+		return failedWorkspace(err)
+	}
 	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Phase: Implement}); err != nil {
 		return Result{State: domain.Failed, Reason: "implementation failed"}
 	}
+	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
+		return failedWorkspace(err)
+	}
 
 	fixes := 0
-	var checks []CheckResult
 	for {
 		if err := ctx.Err(); err != nil {
 			return Result{State: domain.Interrupted, Reason: err.Error()}
+		}
+		if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
+			return failedWorkspace(err)
 		}
 		diff, err := deps.Workspace.Diff(ctx, req.Workdir, baseline)
 		if err != nil {
@@ -53,32 +64,26 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "check failed"}
 		}
-		checks = []CheckResult{check}
+		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+			return failedWorkspace(err)
+		}
 		if check.ExitCode != 0 {
 			if !req.Policy.CanFix(fixes) {
 				return Result{State: domain.Rejected, Diff: diff, Reason: "fix limit reached"}
 			}
-			beforeFix, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-			if err != nil {
-				return Result{State: domain.Failed, Reason: "snapshot failed"}
-			}
-			fixes++
-			if _, err := deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Diff: diff, Reason: check.Diagnostics, Phase: Fix, Attempt: fixes}); err != nil {
-				return Result{State: domain.Failed, Reason: "fix failed"}
-			}
-			afterFix, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-			if err != nil {
-				return Result{State: domain.Failed, Reason: "snapshot failed"}
-			}
-			if afterFix.ID == beforeFix.ID {
-				return Result{State: domain.Rejected, Diff: diff, Reason: "fix made no changes"}
+			result, terminal := fix(ctx, req, deps, baseline, plan.Plan, diff, check.Diagnostics, &fixes)
+			if terminal {
+				return result
 			}
 			continue
 		}
 
-		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Diff: diff, Checks: checks})
+		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Diff: diff, Checks: []CheckResult{check}})
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "review failed"}
+		}
+		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+			return failedWorkspace(err)
 		}
 		review, err := parseReview(raw.Raw)
 		if err != nil {
@@ -89,31 +94,78 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 			if err != nil {
 				return Result{State: domain.Failed, Reason: "snapshot failed"}
 			}
+			if currentSnapshot.ID != checkedSnapshot.ID {
+				return failedWorkspace(errors.New("workspace changed before final result"))
+			}
 			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
 				Diff: diff, Checks: []domain.Check{{ExitCode: check.ExitCode}}, Review: review,
-				HasReview: true, HasChecks: !check.Skipped, CurrentSnapshot: currentSnapshot.ID == checkedSnapshot.ID,
+				HasReview: true, HasChecks: !check.Skipped, CurrentSnapshot: true,
 			})
 			return Result{State: state, Diff: diff, Review: &review}
 		}
 		if !req.Policy.CanFix(fixes) {
 			return Result{State: domain.Rejected, Diff: diff, Review: &review, Reason: "fix limit reached"}
 		}
-		beforeFix, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "snapshot failed"}
-		}
-		fixes++
-		if _, err := deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan.Plan, Workdir: req.Workdir, Diff: diff, Reason: strings.Join(review.Findings, "\n"), Phase: Fix, Attempt: fixes}); err != nil {
-			return Result{State: domain.Failed, Reason: "fix failed"}
-		}
-		afterFix, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "snapshot failed"}
-		}
-		if afterFix.ID == beforeFix.ID {
-			return Result{State: domain.Rejected, Diff: diff, Review: &review, Reason: "fix made no changes"}
+		result, terminal := fix(ctx, req, deps, baseline, plan.Plan, diff, strings.Join(review.Findings, "\n"), &fixes)
+		if terminal {
+			result.Review = &review
+			return result
 		}
 	}
+}
+
+func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff, reason string, fixes *int) (Result, bool) {
+	before, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
+	if err != nil {
+		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
+	}
+	(*fixes)++
+	if _, err := deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: diff, Reason: reason, Phase: Fix, Attempt: *fixes}); err != nil {
+		return Result{State: domain.Failed, Reason: "fix failed"}, true
+	}
+	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
+		return failedWorkspace(err), true
+	}
+	after, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
+	if err != nil {
+		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
+	}
+	if after.ID == before.ID {
+		return Result{State: domain.Rejected, Diff: diff, Reason: "fix made no changes"}, true
+	}
+	return Result{}, false
+}
+
+func stableFiles(ctx context.Context, dir string, baseline Baseline, workspace Workspace) error {
+	if err := workspace.Verify(ctx, dir, baseline); err != nil {
+		return err
+	}
+	snapshot, err := workspace.Snapshot(ctx, dir, baseline)
+	if err != nil {
+		return err
+	}
+	if snapshot.ID != baseline.Index {
+		return errors.New("workspace files changed unexpectedly")
+	}
+	return nil
+}
+
+func stableStage(ctx context.Context, dir string, baseline Baseline, expected Snapshot, workspace Workspace) error {
+	if err := workspace.Verify(ctx, dir, baseline); err != nil {
+		return err
+	}
+	actual, err := workspace.Snapshot(ctx, dir, baseline)
+	if err != nil {
+		return err
+	}
+	if actual.ID != expected.ID {
+		return errors.New("workspace files changed unexpectedly")
+	}
+	return nil
+}
+
+func failedWorkspace(err error) Result {
+	return Result{State: domain.Failed, Reason: fmt.Sprintf("workspace changed: %v", err)}
 }
 
 func validate(req RunRequest, d Dependencies) error {
