@@ -19,7 +19,9 @@ func (r Review) Valid() bool {
 }
 
 // Validate checks the semantic agreement between a verdict and its findings.
-// It intentionally operates on domain values, independent of any wire format.
+// It intentionally operates on domain values, independent of any wire format:
+// verdict names compare exactly (case-sensitive) and no JSON, escaping or
+// provider knowledge leaks into this layer.
 func (r Review) Validate() error {
 	switch r.Verdict {
 	case Approve:

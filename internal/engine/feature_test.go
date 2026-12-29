@@ -369,6 +369,107 @@ func TestRunStopsOnInvalidReviewWithoutFix(t *testing.T) {
 	}
 }
 
+// A formally valid approve delivered together with a technical adapter
+// error is never honored: the technical failure wins, the approval is
+// discarded and no fix, retry or further review runs.
+func TestRunPrefersTechnicalErrorOverValidApprove(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	developCalls, checkCalls, reviewCalls := 0, 0, 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(2)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developCalls++
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, errors.New("connection reset")
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || result.Reason != "review failed" {
+		t.Fatalf("state=%v reason=%q", result.State, result.Reason)
+	}
+	if result.Review != nil {
+		t.Fatalf("approval survived the technical error: %+v", result.Review)
+	}
+	if developCalls != 1 || checkCalls != 1 || reviewCalls != 1 {
+		t.Fatalf("develop=%d check=%d review=%d", developCalls, checkCalls, reviewCalls)
+	}
+	if strings.Contains(result.Reason, "reset") {
+		t.Fatalf("raw infrastructure text leaked into the reason: %q", result.Reason)
+	}
+	last := result.History[len(result.History)-1]
+	if last.Stage != "review" || !last.Failed {
+		t.Fatalf("last history record: %+v", last)
+	}
+}
+
+// Any invalid structured verdict — ambiguous keys, wrong case, truncated
+// data, foreign wrappers, unknown values — terminates the run as failed:
+// no fix, no technical retry of the review or the checks, no acceptance.
+func TestRunInvalidVerdictEndsRunWithoutFixOrRetry(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"duplicate verdict keys", `{"verdict":"approve","verdict":"request-changes","findings":[]}`},
+		{"duplicate findings keys", `{"verdict":"approve","findings":[],"findings":[]}`},
+		{"case-variant field", `{"Verdict":"approve","findings":[]}`},
+		{"truncated json", `{"verdict":"approve","findings":`},
+		{"markdown wrapper", "```json\n{\"verdict\":\"approve\",\"findings\":[]}\n```"},
+		{"unknown verdict", `{"verdict":"block","findings":[]}`},
+		{"approve with findings", `{"verdict":"approve","findings":["unexpected"]}`},
+		{"invalid utf-8", "{\"verdict\":\"appro\xffve\",\"findings\":[]}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := &memoryWorkspace{}
+			developCalls, checkCalls, reviewCalls := 0, 0, 0
+			result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(2)}, Dependencies{
+				Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+				Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+					developCalls++
+					workspace.write("v1")
+					return DeveloperResult{}, nil
+				}),
+				Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+					checkCalls++
+					return CheckResult{ExitCode: 0}, nil
+				}),
+				Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+				Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+					reviewCalls++
+					return ReviewResult{Raw: tt.raw}, nil
+				}),
+				Workspace: workspace,
+			})
+			if result.State != domain.Failed || result.Reason != "invalid review" {
+				t.Fatalf("state=%v reason=%q", result.State, result.Reason)
+			}
+			if result.Review != nil {
+				t.Fatalf("invalid verdict stored in the result: %+v", result.Review)
+			}
+			// Exactly one pass of each stage: the initial implement and check
+			// run once, the review runs once — the fix budget stays unused.
+			if developCalls != 1 || checkCalls != 1 || reviewCalls != 1 {
+				t.Fatalf("develop=%d check=%d review=%d", developCalls, checkCalls, reviewCalls)
+			}
+			for _, record := range result.History {
+				if record.Stage == "fix" {
+					t.Fatalf("fix stage ran after an invalid verdict: %+v", record)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRejectsTerminalDeveloperErrorBeforeAnyPayload(t *testing.T) {
 	developerCalls := 0
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
