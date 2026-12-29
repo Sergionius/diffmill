@@ -45,6 +45,8 @@ func TestEvaluateAcceptance(t *testing.T) {
 		{"missing review is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, CurrentSnapshot: true}, Rejected},
 		{"request-changes without executed checks is not unverified", AcceptanceInput{Diff: "diff", HasReview: true, Review: requestChanges, CurrentSnapshot: true}, Rejected},
 		{"stale snapshot is a technical failure, not a rejection", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasReview: true, Review: validReview, CurrentSnapshot: false}, Failed},
+		{"stale snapshot with approval and skipped checks is failed, not unverified", AcceptanceInput{Diff: "diff", Checks: []Check{{Skipped: true}}, HasReview: true, Review: validReview, CurrentSnapshot: false}, Failed},
+		{"empty diff, missing review and stale snapshot together are not accepted", AcceptanceInput{Diff: " ", Checks: []Check{{ExitCode: 0}}, CurrentSnapshot: false}, Rejected},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

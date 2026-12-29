@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,75 +22,172 @@ type featureActors struct {
 	devs    []engine.DeveloperRequest
 	checks  []engine.CheckResult
 	reviews []string
+	// reviewRequests keeps the actual incoming requests, not only the
+	// responses the test reviewer decided to produce.
+	reviewRequests []engine.ReviewRequest
 }
 
+// Different attempts change different files of a real repository through a
+// real engine run: the baseline of the run stays the original commit, so the
+// second review and the final changed paths describe both changes together,
+// while the first review and the fix context can only describe the first
+// attempt.
 func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 	dir := newFeatureRepository(t)
-	workspace := git.Workspace{}
-	baseline, err := workspace.Baseline(context.Background(), dir)
-	if err != nil {
-		t.Fatal(err)
+	actors := &featureActors{}
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			actors.calls = append(actors.calls, "plan")
+			return engine.PlanResult{Plan: "Изменить два файла"}, nil
+		}),
+		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
+			actors.devs = append(actors.devs, req)
+			if req.Phase == engine.Implement {
+				if err := os.WriteFile(filepath.Join(req.Workdir, "first.txt"), []byte("one"), 0o644); err != nil {
+					return engine.DeveloperResult{}, err
+				}
+				return engine.DeveloperResult{}, nil
+			}
+			if err := os.WriteFile(filepath.Join(req.Workdir, "second.txt"), []byte("two"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			return engine.DeveloperResult{}, nil
+		}),
+		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
+			actors.calls = append(actors.calls, "check")
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
+		Reviewer: reviewerFunc(func(_ context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			actors.calls = append(actors.calls, "review")
+			actors.reviewRequests = append(actors.reviewRequests, req)
+			response := `{"verdict":"request-changes","findings":["Добавить второй файл"]}`
+			if len(actors.reviewRequests) > 1 {
+				response = `{"verdict":"approve","findings":[]}`
+			}
+			return engine.ReviewResult{Raw: response}, nil
+		}),
 	}
-	if err := os.WriteFile(filepath.Join(dir, "first.txt"), []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Изменить два файла"}, dir, "dev", &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	first, err := workspace.Snapshot(context.Background(), dir, baseline)
-	if err != nil {
-		t.Fatal(err)
+	if !strings.Contains(out.String(), "state: accepted") {
+		t.Fatalf("report=%q", out.String())
 	}
-	if err := os.WriteFile(filepath.Join(dir, "second.txt"), []byte("two"), 0o644); err != nil {
-		t.Fatal(err)
+	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review → fix → check → review"; got != want {
+		t.Fatalf("calls=%q, want %q", got, want)
 	}
-	// The recorded snapshot stays immutable: its diff describes only the
-	// state captured for it, not the later working copy change.
-	firstComparison, err := workspace.Diff(context.Background(), dir, baseline, first)
-	if err != nil {
-		t.Fatal(err)
+	if len(actors.reviewRequests) != 2 {
+		t.Fatalf("reviews=%d", len(actors.reviewRequests))
 	}
-	if first.ID == baseline.Index || !strings.Contains(firstComparison.Diff, "first.txt") || strings.Contains(firstComparison.Diff, "second.txt") {
-		t.Fatalf("snapshot was not immutable: first=%q diff=%q", first.ID, firstComparison.Diff)
+	// The first review and the fix context can only describe the first
+	// attempt against the original baseline of the run.
+	if !strings.Contains(actors.reviewRequests[0].Diff, "first.txt") || strings.Contains(actors.reviewRequests[0].Diff, "second.txt") {
+		t.Fatalf("first review diff is not limited to the first attempt: %q", actors.reviewRequests[0].Diff)
 	}
-	if !reflect.DeepEqual(firstComparison.ChangedPaths, []string{"first.txt"}) {
-		t.Fatalf("changed paths=%v", firstComparison.ChangedPaths)
+	if !strings.Contains(actors.devs[1].Diff, "first.txt") || strings.Contains(actors.devs[1].Diff, "second.txt") {
+		t.Fatalf("fix context diff is not limited to the previous attempt: %q", actors.devs[1].Diff)
 	}
-	second, err := workspace.Snapshot(context.Background(), dir, baseline)
-	if err != nil {
-		t.Fatal(err)
+	// The approving review still sees both changes of both attempts, relative
+	// to the original baseline, not only the latest attempt.
+	for _, path := range []string{"first.txt", "second.txt"} {
+		if !strings.Contains(actors.reviewRequests[1].Diff, path) {
+			t.Fatalf("final review diff misses %s of an earlier attempt: %q", path, actors.reviewRequests[1].Diff)
+		}
 	}
-	secondComparison, err := workspace.Diff(context.Background(), dir, baseline, second)
-	if err != nil {
-		t.Fatal(err)
+	// The final result exposes the changed paths of both attempts.
+	changed := changedLine(out.String())
+	for _, path := range []string{"first.txt", "second.txt"} {
+		if !strings.Contains(changed, path) {
+			t.Fatalf("changed paths %q miss %s", changed, path)
+		}
 	}
-	if !strings.Contains(secondComparison.Diff, "first.txt") || !strings.Contains(secondComparison.Diff, "second.txt") {
-		t.Fatalf("baseline was not preserved: diff=%q", secondComparison.Diff)
+	if got := string(mustRead(t, filepath.Join(dir, "first.txt"))); got != "one" {
+		t.Fatalf("first file=%q", got)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "second.txt"))); got != "two" {
+		t.Fatalf("second file=%q", got)
 	}
 }
 
+// A fix that leaves the working copy at the confirmed snapshot of the
+// previous attempt has made no progress: the run is rejected with the
+// already performed changes still reported, without a new review and
+// without any further attempt.
 func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 	dir := newFeatureRepository(t)
-	workspace := git.Workspace{}
-	baseline, err := workspace.Baseline(context.Background(), dir)
-	if err != nil {
-		t.Fatal(err)
+	actors := &featureActors{}
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			actors.calls = append(actors.calls, "plan")
+			return engine.PlanResult{Plan: "Изменить файл"}, nil
+		}),
+		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
+			actors.devs = append(actors.devs, req)
+			if req.Phase == engine.Implement {
+				if err := os.WriteFile(filepath.Join(req.Workdir, "changed.txt"), []byte("changed"), 0o644); err != nil {
+					return engine.DeveloperResult{}, err
+				}
+			}
+			// The fix runs but does not move the working copy away from the
+			// confirmed snapshot of the previous attempt; its summary claims
+			// progress that the snapshot comparison must disprove.
+			return engine.DeveloperResult{Summary: "рассмотрел замечания"}, nil
+		}),
+		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
+			actors.calls = append(actors.calls, "check")
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
+		Reviewer: reviewerFunc(func(_ context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			actors.calls = append(actors.calls, "review")
+			actors.reviewRequests = append(actors.reviewRequests, req)
+			return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["переписать"]}`}, nil
+		}),
 	}
-	if err := os.WriteFile(filepath.Join(dir, "changed.txt"), []byte("changed"), 0o644); err != nil {
-		t.Fatal(err)
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Изменить файл"}, dir, "dev", &out, &errOut, deps)
+	if code != 1 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	before, err := workspace.Snapshot(context.Background(), dir, baseline)
-	if err != nil {
-		t.Fatal(err)
+	if !strings.Contains(out.String(), "state: rejected") || !strings.Contains(out.String(), "reason: fix made no changes") {
+		t.Fatalf("report=%q", out.String())
 	}
-	after, err := workspace.Snapshot(context.Background(), dir, baseline)
-	if err != nil {
-		t.Fatal(err)
+	// Exactly the initial attempt and one fix: no further attempt runs.
+	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review → fix"; got != want {
+		t.Fatalf("calls=%q, want %q", got, want)
 	}
-	comparison, err := workspace.Diff(context.Background(), dir, baseline, before)
-	if err != nil {
-		t.Fatal(err)
+	if len(actors.devs) != 2 {
+		t.Fatalf("development attempts=%d", len(actors.devs))
 	}
-	if before.ID != after.ID || comparison.Diff == "" || !reflect.DeepEqual(comparison.ChangedPaths, []string{"changed.txt"}) {
-		t.Fatalf("expected unchanged attempt with non-empty baseline diff: before=%q after=%q diff=%q paths=%v", before.ID, after.ID, comparison.Diff, comparison.ChangedPaths)
+	// No new review: the reviewer saw only the previous successful attempt.
+	if len(actors.reviewRequests) != 1 {
+		t.Fatalf("reviews=%d", len(actors.reviewRequests))
 	}
+	// The accessible failure result keeps the changed paths of the already
+	// performed changes.
+	if changed := changedLine(out.String()); !strings.Contains(changed, "changed.txt") {
+		t.Fatalf("changed paths=%q", changed)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "changed.txt"))); got != "changed" {
+		t.Fatalf("content=%q", got)
+	}
+}
+
+// changedLine returns the changed-paths line of a CLI report.
+func changedLine(report string) string {
+	for _, line := range strings.Split(report, "\n") {
+		if strings.HasPrefix(line, "changed: ") {
+			return line
+		}
+	}
+	return ""
 }
 
 func TestFeatureFixesThenApproves(t *testing.T) {
@@ -132,6 +230,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 		Checks: []engine.CheckSpec{{Name: "greeting", Argv: []string{"diffmill-test", "check-greeting"}}},
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
+			actors.reviewRequests = append(actors.reviewRequests, req)
 			response := `{"verdict":"request-changes","findings":["Добавить !"]}`
 			if len(actors.reviews) > 0 {
 				response = `{"verdict":"approve","findings":[]}`
@@ -140,6 +239,11 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 			return engine.ReviewResult{Raw: response}, nil
 		}),
 	}
+	// The run must leave HEAD, the branch reference and the real index
+	// exactly as they were before it started.
+	headBefore := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD")))
+	branchBefore := strings.TrimSpace(string(runGitOutput(t, dir, "symbolic-ref", "--short", "HEAD")))
+	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
 	var out, errOut bytes.Buffer
 	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить приветствие по имени"}, dir, "dev", &out, &errOut, deps)
 	if code != 0 {
@@ -183,15 +287,45 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	if strings.Contains(errOut.String(), "missing greeting") {
 		t.Fatalf("raw diagnostics leaked: %q", errOut.String())
 	}
-	before := strings.TrimSpace(string(runGitOutput(t, dir, "status", "--porcelain")))
-	if before != "M greeting.txt" {
-		t.Fatalf("unexpected worktree status: %q", before)
+	// Every reviewer claim is proven from the actual incoming request: the
+	// original task, the exact plan, the full diff of the attempt against
+	// the original baseline and the results of the current check pass.
+	wantChecks := []engine.CheckResult{{Argv: []string{"diffmill-test", "check-greeting"}, ExitCode: 0}}
+	if len(actors.reviewRequests) != 2 {
+		t.Fatalf("review requests=%d", len(actors.reviewRequests))
 	}
-	if strings.TrimSpace(string(runGitOutput(t, dir, "diff", "--cached"))) != "" {
-		t.Fatal("index changed")
+	for i, req := range actors.reviewRequests {
+		if req.Task != "Добавить приветствие по имени" || req.Plan != "Добавить имя и приветствие" {
+			t.Fatalf("review %d lost the task or the plan: %+v", i, req)
+		}
+		if !strings.Contains(req.Diff, "greeting.txt") || !strings.Contains(req.Diff, "-hello") {
+			t.Fatalf("review %d diff is not relative to the original baseline: %q", i, req.Diff)
+		}
+		if !reflect.DeepEqual(req.Checks, wantChecks) {
+			t.Fatalf("review %d checks=%+v, want the single passed check of the current pass", i, req.Checks)
+		}
 	}
-	if strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD"))) == "" {
-		t.Fatal("HEAD missing")
+	if !strings.Contains(actors.reviewRequests[0].Diff, "+hello Ada") || strings.Contains(actors.reviewRequests[0].Diff, "hello Ada!") {
+		t.Fatalf("first review diff does not describe exactly its own attempt: %q", actors.reviewRequests[0].Diff)
+	}
+	if !strings.Contains(actors.reviewRequests[1].Diff, "+hello Ada!") {
+		t.Fatalf("second review diff misses the final content: %q", actors.reviewRequests[1].Diff)
+	}
+	// The result exposes the changed paths of the accepted attempt.
+	if !strings.Contains(out.String(), "changed: greeting.txt") {
+		t.Fatalf("report misses the changed paths: %q", out.String())
+	}
+	if head := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD"))); head != headBefore {
+		t.Fatalf("HEAD changed: %q -> %q", headBefore, head)
+	}
+	if branch := strings.TrimSpace(string(runGitOutput(t, dir, "symbolic-ref", "--short", "HEAD"))); branch != branchBefore {
+		t.Fatalf("branch ref changed: %q -> %q", branchBefore, branch)
+	}
+	if index := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree"))); index != indexBefore {
+		t.Fatalf("real index changed: %q -> %q", indexBefore, index)
+	}
+	if status := strings.TrimSpace(string(runGitOutput(t, dir, "status", "--porcelain"))); status != "M greeting.txt" {
+		t.Fatalf("unexpected worktree status: %q", status)
 	}
 }
 
@@ -531,5 +665,102 @@ func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
 	// No later stage runs after the terminal outcome.
 	if reviewCalls != 0 {
 		t.Fatalf("review ran after cancellation: %d", reviewCalls)
+	}
+}
+
+// A technical error after a partially performed implement keeps the written
+// file, ends the run as failed without any automatic re-implementation, and
+// calls no later executor. HEAD and the real index stay untouched.
+func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
+	dir := newFeatureRepository(t)
+	headBefore := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD")))
+	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
+	checkCalls, reviewCalls := 0, 0
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.PlanResult{Plan: "Записать приветствие"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			// The agent writes part of the work, then fails technically
+			// instead of reporting completion.
+			if err := os.WriteFile(filepath.Join(req.Workdir, "greeting.txt"), []byte("half"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			return engine.DeveloperResult{}, errors.New("agent crashed")
+		}),
+		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
+			checkCalls++
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerFunc(func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error) {
+			reviewCalls++
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Записать приветствие"}, dir, "dev", &out, &errOut, deps)
+	if code != 1 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "reason: implementation failed") {
+		t.Fatalf("report=%q", out.String())
+	}
+	if strings.Contains(out.String(), "crashed") {
+		t.Fatalf("raw error text leaked into the report: %q", out.String())
+	}
+	// The partial write is preserved, not rolled back and not redone.
+	if got := string(mustRead(t, filepath.Join(dir, "greeting.txt"))); got != "half" {
+		t.Fatalf("partial write lost: %q", got)
+	}
+	// No later executor runs after the terminal error.
+	if checkCalls != 0 || reviewCalls != 0 {
+		t.Fatalf("check=%d review=%d ran after the failed implement", checkCalls, reviewCalls)
+	}
+	if head := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD"))); head != headBefore {
+		t.Fatalf("HEAD changed: %q -> %q", headBefore, head)
+	}
+	if index := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree"))); index != indexBefore {
+		t.Fatalf("real index changed: %q -> %q", indexBefore, index)
+	}
+}
+
+// Changed paths with special characters survive a whole run against a real
+// repository and are displayed verbatim in the report.
+func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
+	dir := newFeatureRepository(t)
+	name := "отчёт за июль.txt"
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.PlanResult{Plan: "Добавить отчёт"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			if err := os.WriteFile(filepath.Join(req.Workdir, name), []byte("данные"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			return engine.DeveloperResult{}, nil
+		}),
+		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
+		Reviewer: reviewerFunc(func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error) {
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить отчёт"}, dir, "dev", &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: accepted") {
+		t.Fatalf("report=%q", out.String())
+	}
+	if changed := changedLine(out.String()); !strings.Contains(changed, name) {
+		t.Fatalf("changed paths=%q, want %q", changed, name)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, name))); got != "данные" {
+		t.Fatalf("content=%q", got)
 	}
 }

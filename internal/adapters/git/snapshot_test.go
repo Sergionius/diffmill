@@ -105,6 +105,38 @@ func TestSnapshotDiffDescribesOnlyCapturedState(t *testing.T) {
 	}
 }
 
+// Two captures of an unchanged working copy record the same immutable
+// snapshot identifier and an empty comparison. This is the low-level
+// property the engine relies on to reject a fix that made no progress
+// against the previous attempt.
+func TestSnapshotIDsEqualWhileWorkingCopyUnchanged(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != base.Index || second.ID != base.Index {
+		t.Fatalf("unchanged working copy produced moving identifiers: base=%q first=%q second=%q", base.Index, first.ID, second.ID)
+	}
+	comparison, err := ws.Diff(ctx, dir, base, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comparison.Diff != "" || len(comparison.ChangedPaths) != 0 {
+		t.Fatalf("comparison of identical trees=%+v", comparison)
+	}
+}
+
 func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
 	ctx := context.Background()
 	ws := Workspace{}

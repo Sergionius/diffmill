@@ -116,3 +116,44 @@ func TestReportMarksFailedStages(t *testing.T) {
 		}
 	}
 }
+
+// A failure result reached after real changes keeps the changed paths
+// accessible in the report while the raw diagnostics of executed commands
+// stay in the run history and never reach the user.
+func TestReportShowsChangedPathsOnFailureWithoutRawDiagnostics(t *testing.T) {
+	result := engine.Result{
+		State:        domain.Rejected,
+		Reason:       "fix limit reached",
+		ChangedPaths: []string{"greeting.txt", "docs/структура.md"},
+		Review:       &domain.Review{Verdict: domain.RequestChanges, Findings: []string{"переписать"}},
+		History: []engine.StageRecord{{Stage: "check", Attempt: 2, Check: &engine.CheckResult{
+			ExitCode: 1, Stdout: "RAW-STDOUT-TOKEN", Stderr: "RAW-STDERR-TOKEN", Diagnostics: "SECRET-DIAGNOSTICS",
+		}}},
+	}
+	out := Report(result)
+	if !strings.Contains(out, "changed: greeting.txt, docs/структура.md") {
+		t.Fatalf("report=%q", out)
+	}
+	for _, leaked := range []string{"RAW-STDOUT-TOKEN", "RAW-STDERR-TOKEN", "SECRET-DIAGNOSTICS"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("report leaked raw diagnostics %q: %q", leaked, out)
+		}
+	}
+}
+
+// Paths with spaces, non-ASCII characters and control characters are
+// displayed verbatim: no data loss and no rewritten names, while the report
+// structure stays parseable.
+func TestReportDisplaysSpecialAndControlCharacterPathsVerbatim(t *testing.T) {
+	paths := []string{"отчёт.txt", "with space.txt", "таб\tуляция.txt", "перенос\nстроки.txt", "\x1b[31mпуть.txt"}
+	out := Report(engine.Result{State: domain.Accepted, ChangedPaths: paths})
+	if !strings.Contains(out, "changed: "+strings.Join(paths, ", ")) {
+		t.Fatalf("report=%q", out)
+	}
+	if !strings.HasPrefix(out, "state: accepted\n") {
+		t.Fatalf("report structure broken: %q", out)
+	}
+	if strings.Count(out, "changed: ") != 1 {
+		t.Fatalf("report=%q", out)
+	}
+}

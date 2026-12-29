@@ -33,7 +33,7 @@ func (w *memoryWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot,
 	return Snapshot{ID: "tree-" + w.state}, nil
 }
 func (w *memoryWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Comparison, error) {
-	return Comparison{Diff: "diff from baseline"}, nil
+	return Comparison{Diff: "diff from baseline", ChangedPaths: []string{"feature.txt"}}, nil
 }
 
 type plannerStub func(context.Context, PlanRequest) (PlanResult, error)
@@ -864,7 +864,7 @@ func (w *statefulWorkspace) Diff(_ context.Context, _ string, b Baseline, s Snap
 	return Comparison{Diff: text, ChangedPaths: []string{"actual/from/snapshot.txt"}}, nil
 }
 
-func TestRunCapturesSnapshotOnceAndDerivesDiffFromIt(t *testing.T) {
+func TestRunDerivesDiffFromCapturedSnapshot(t *testing.T) {
 	workspace := &statefulWorkspace{content: "clean"}
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
@@ -882,10 +882,25 @@ func TestRunCapturesSnapshotOnceAndDerivesDiffFromIt(t *testing.T) {
 	if result.State != domain.Accepted {
 		t.Fatalf("result=%+v", result)
 	}
-	// The attempt snapshot is captured before the diff and the diff is
-	// requested for exactly that captured snapshot.
-	if len(workspace.calls) < 5 || workspace.calls[2] != "snapshot:v1" || workspace.calls[3] != "diff:tree-v1" {
-		t.Fatalf("workspace calls=%v", workspace.calls)
+	// The diff for the attempt is requested only after the attempt snapshot
+	// was captured, and exactly for that captured snapshot — never for a
+	// fresh reread of the mutable working copy. The assertion is order-based
+	// and stays valid regardless of how many stability probes the engine
+	// performs around its stages.
+	capture := -1
+	for i, call := range workspace.calls {
+		if call == "snapshot:v1" {
+			capture = i
+			break
+		}
+	}
+	if capture < 0 || capture+1 >= len(workspace.calls) || workspace.calls[capture+1] != "diff:tree-v1" {
+		t.Fatalf("workspace calls=%v: the attempt diff was not derived from the captured snapshot", workspace.calls)
+	}
+	for _, call := range workspace.calls[:capture] {
+		if strings.HasPrefix(call, "diff:") {
+			t.Fatalf("workspace calls=%v: a diff was requested before the attempt snapshot was captured", workspace.calls)
+		}
 	}
 	if result.Diff != "diff --git a/decoy b/decoy b/trap\ntree-v1" {
 		t.Fatalf("diff=%q", result.Diff)
@@ -894,6 +909,13 @@ func TestRunCapturesSnapshotOnceAndDerivesDiffFromIt(t *testing.T) {
 	// the diff text with its decoy path markers.
 	if strings.Join(result.ChangedPaths, ",") != "actual/from/snapshot.txt" {
 		t.Fatalf("changed paths=%v", result.ChangedPaths)
+	}
+	// Every check result and the review verdict of the attempt are bound to
+	// the one expected snapshot of that attempt.
+	for _, record := range result.History {
+		if (record.Stage == "check" || record.Stage == "review") && record.Snapshot != "tree-v1" {
+			t.Fatalf("%s record is not bound to the expected snapshot: %+v", record.Stage, record)
+		}
 	}
 }
 
@@ -1198,30 +1220,51 @@ func TestRunDeadlineExpiryInsideSuccessfulDependencyCall(t *testing.T) {
 
 // gatedWorkspace wraps memoryWorkspace and cancels the context or injects a
 // wrapped context error inside Workspace calls, so cancellation inside Git
-// operations can be observed instead of only before Run.
+// operations can be observed instead of only before Run. Its triggers fire
+// by observable workflow state — the attempt content was written, the
+// reviewer approved — each exactly once, never by counting internal
+// working-tree reads.
 type gatedWorkspace struct {
 	*memoryWorkspace
-	log      []string
-	counts   map[string]int
-	cancelOn map[string]int
-	cancel   context.CancelFunc
-	fail     map[string]error
-	reviews  int
+	log    []string
+	cancel context.CancelFunc
+	fail   map[string]error
+	// cancelSnapshotAfterWrite cancels once, on the first snapshot observed
+	// after the developer wrote the attempt.
+	cancelSnapshotAfterWrite bool
+	// cancelVerifyAfterWrite cancels once, on the first verification observed
+	// after the developer wrote the attempt.
+	cancelVerifyAfterWrite bool
+	// cancelVerifyAfterApproval cancels once, on the first verification
+	// observed after the reviewer approved.
+	cancelVerifyAfterApproval bool
+	fired                     map[string]bool
+	reviews                   int
 }
 
 func newGatedWorkspace() *gatedWorkspace {
-	return &gatedWorkspace{
-		memoryWorkspace: &memoryWorkspace{},
-		counts:          map[string]int{},
-		cancelOn:        map[string]int{},
-		fail:            map[string]error{},
+	return &gatedWorkspace{memoryWorkspace: &memoryWorkspace{}, fail: map[string]error{}}
+}
+
+// once reports whether a one-shot trigger must fire on this call.
+func (w *gatedWorkspace) once(key string, condition bool) bool {
+	if !condition {
+		return false
 	}
+	if w.fired[key] {
+		return false
+	}
+	if w.fired == nil {
+		w.fired = map[string]bool{}
+	}
+	w.fired[key] = true
+	return true
 }
 
 func (w *gatedWorkspace) Verify(ctx context.Context, dir string, b Baseline) error {
-	w.counts["verify"]++
 	w.log = append(w.log, "verify")
-	if w.cancelOn["verify"] == w.counts["verify"] {
+	if w.once("verify-after-write", w.cancelVerifyAfterWrite && w.state != "") ||
+		w.once("verify-after-approval", w.cancelVerifyAfterApproval && w.reviews > 0) {
 		w.cancel()
 	}
 	if err := w.fail["verify"]; err != nil {
@@ -1231,9 +1274,8 @@ func (w *gatedWorkspace) Verify(ctx context.Context, dir string, b Baseline) err
 }
 
 func (w *gatedWorkspace) Snapshot(ctx context.Context, dir string, b Baseline) (Snapshot, error) {
-	w.counts["snapshot"]++
 	w.log = append(w.log, "snapshot")
-	if w.cancelOn["snapshot"] == w.counts["snapshot"] {
+	if w.once("snapshot-after-write", w.cancelSnapshotAfterWrite && w.state != "") {
 		w.cancel()
 	}
 	if err := w.fail["snapshot"]; err != nil {
@@ -1250,10 +1292,10 @@ func (w *gatedWorkspace) Diff(ctx context.Context, dir string, b Baseline, s Sna
 	return w.memoryWorkspace.Diff(ctx, dir, b, s)
 }
 
-// Without configured checks the snapshot sequence is: two stability probes
-// before and after planning, the expected capture of the attempt, and the
-// final-gate capture after an approval. Verify sequence: the same probes,
-// the verification after implement and after review.
+// Workspace-side triggers fire by observable workflow state instead of
+// counting internal working-tree reads: each cancellation lands once, on
+// the first matching call observed after the attempt content was written or
+// after the reviewer approved.
 func TestRunCancellationDuringWorkspaceCalls(t *testing.T) {
 	setup := func() (context.Context, context.CancelFunc, *gatedWorkspace) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1264,7 +1306,7 @@ func TestRunCancellationDuringWorkspaceCalls(t *testing.T) {
 	t.Run("cancel during expected snapshot capture", func(t *testing.T) {
 		ctx, cancel, w := setup()
 		defer cancel()
-		w.cancelOn["snapshot"] = 3
+		w.cancelSnapshotAfterWrite = true
 		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
 		if result.State != domain.Interrupted || result.Reason != "context canceled" {
 			t.Fatalf("result=%+v", result)
@@ -1276,7 +1318,7 @@ func TestRunCancellationDuringWorkspaceCalls(t *testing.T) {
 	t.Run("cancel during workspace stability verification", func(t *testing.T) {
 		ctx, cancel, w := setup()
 		defer cancel()
-		w.cancelOn["verify"] = 3
+		w.cancelVerifyAfterWrite = true
 		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
 		if result.State != domain.Interrupted || result.Reason != "context canceled" {
 			t.Fatalf("result=%+v", result)
@@ -1285,13 +1327,10 @@ func TestRunCancellationDuringWorkspaceCalls(t *testing.T) {
 			t.Fatalf("workspace calls=%v: work continued after cancellation", w.log)
 		}
 	})
-	t.Run("cancel during final gate after approve", func(t *testing.T) {
+	t.Run("cancel during verification after approval", func(t *testing.T) {
 		ctx, cancel, w := setup()
 		defer cancel()
-		// Snapshot sequence without checks: two stability probes, the
-		// expected capture, stability before review, stability after
-		// review, and the final-gate capture.
-		w.cancelOn["snapshot"] = 6
+		w.cancelVerifyAfterApproval = true
 		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
 		if w.reviews != 1 {
 			t.Fatalf("reviews=%d", w.reviews)
@@ -1353,15 +1392,15 @@ func depsDeps(w Workspace) Dependencies {
 }
 
 // failingWorkspace injects errors into individual Workspace operations.
-// snapshotFrom delays the snapshot failure until the expected attempt
-// capture, so earlier stability probes still succeed.
+// The snapshot failure is armed by an observable workflow state: it fires on
+// the first snapshot captured after the developer wrote the attempt, so
+// stability probes of earlier stages still succeed without counting
+// internal working-tree reads.
 type failingWorkspace struct {
 	*memoryWorkspace
-	baseline     error
-	snapshot     error
-	snapshotFrom int
-	snapshots    int
-	diff         error
+	baseline           error
+	snapshotAfterWrite error
+	diff               error
 }
 
 func (w *failingWorkspace) Baseline(context.Context, string) (Baseline, error) {
@@ -1372,9 +1411,8 @@ func (w *failingWorkspace) Baseline(context.Context, string) (Baseline, error) {
 }
 
 func (w *failingWorkspace) Snapshot(ctx context.Context, dir string, b Baseline) (Snapshot, error) {
-	w.snapshots++
-	if w.snapshot != nil && w.snapshots >= w.snapshotFrom {
-		return Snapshot{}, w.snapshot
+	if w.snapshotAfterWrite != nil && w.state != "" {
+		return Snapshot{}, w.snapshotAfterWrite
 	}
 	return w.memoryWorkspace.Snapshot(ctx, dir, b)
 }
@@ -1410,12 +1448,12 @@ func TestRunSafeReasonsForDependencyFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
-			workspace := &failingWorkspace{memoryWorkspace: &memoryWorkspace{}, snapshotFrom: 3}
+			workspace := &failingWorkspace{memoryWorkspace: &memoryWorkspace{}}
 			switch tc.dep {
 			case "baseline":
 				workspace.baseline = tc.err
 			case "snapshot":
-				workspace.snapshot = tc.err
+				workspace.snapshotAfterWrite = tc.err
 			case "diff":
 				workspace.diff = tc.err
 			}
@@ -1553,5 +1591,301 @@ func TestRunRecordsFailedStagesInHistory(t *testing.T) {
 				t.Fatalf("history=%+v: no failed %s record", result.History, tc.wantStage)
 			}
 		})
+	}
+}
+
+// Successful completion without any fix: one writing attempt, one check
+// pass, one approval, and no fix attempt anywhere in the run history.
+func TestRunSucceedsWithoutFixes(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var phases []DevelopmentPhase
+	checkCalls, reviewCalls := 0, 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			phases = append(phases, req.Phase)
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Accepted || result.Review == nil || result.Review.Verdict != domain.Approve {
+		t.Fatalf("result=%+v", result)
+	}
+	if !reflect.DeepEqual(phases, []DevelopmentPhase{Implement}) || checkCalls != 1 || reviewCalls != 1 {
+		t.Fatalf("phases=%v checks=%d reviews=%d", phases, checkCalls, reviewCalls)
+	}
+	for _, record := range result.History {
+		if record.Stage == "fix" {
+			t.Fatalf("fix stage ran without any failure: %+v", record)
+		}
+	}
+}
+
+// The common fix budget can be exhausted purely by reviewer rejections:
+// every rejected attempt still gets its fix until the budget is spent, and
+// the run ends rejected with the last verdict, the attempt diff and the
+// changed paths.
+func TestRunBudgetExhaustedByReviewerRejections(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var phases []DevelopmentPhase
+	checkCalls, reviewCalls := 0, 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			phases = append(phases, req.Phase)
+			workspace.write(fmt.Sprintf("v%d", len(phases)))
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["переписать"]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Rejected || result.Reason != "fix limit reached" {
+		t.Fatalf("result=%+v", result)
+	}
+	// The default budget of two fixes yields exactly one implement and two
+	// fix attempts, each with its own check pass and review.
+	if !reflect.DeepEqual(phases, []DevelopmentPhase{Implement, Fix, Fix}) || checkCalls != 3 || reviewCalls != 3 {
+		t.Fatalf("phases=%v checks=%d reviews=%d", phases, checkCalls, reviewCalls)
+	}
+	if result.Review == nil || result.Review.Verdict != domain.RequestChanges {
+		t.Fatalf("result review=%+v", result.Review)
+	}
+	if result.Diff == "" || len(result.ChangedPaths) == 0 {
+		t.Fatalf("rejected result lost the attempt comparison: %+v", result)
+	}
+	fixes := 0
+	for _, record := range result.History {
+		if record.Stage == "fix" {
+			fixes++
+		}
+	}
+	if fixes != 2 {
+		t.Fatalf("fix records=%d", fixes)
+	}
+}
+
+// The common fix budget can be exhausted purely by failed checks: every
+// attempt restarts the checks from the first command, the reviewer never
+// runs, and the run ends rejected while keeping the attempt comparison.
+func TestRunBudgetExhaustedByFailedChecks(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var phases []DevelopmentPhase
+	checkCalls, reviewCalls := 0, 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			phases = append(phases, req.Phase)
+			workspace.write(fmt.Sprintf("v%d", len(phases)))
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			return CheckResult{ExitCode: 1, Diagnostics: "still failing"}, nil
+		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Rejected || result.Reason != "fix limit reached" || reviewCalls != 0 {
+		t.Fatalf("result=%+v reviews=%d", result, reviewCalls)
+	}
+	if !reflect.DeepEqual(phases, []DevelopmentPhase{Implement, Fix, Fix}) || checkCalls != 3 {
+		t.Fatalf("phases=%v checks=%d", phases, checkCalls)
+	}
+	if result.Review != nil || result.Diff == "" || len(result.ChangedPaths) == 0 {
+		t.Fatalf("rejected result=%+v", result)
+	}
+}
+
+// The two fixes of the common budget are shared across failure kinds: the
+// first fix answers a failed check, the second answers review findings, and
+// after the budget is spent neither a third fix nor a further check pass
+// runs, even though the last check failed again.
+func TestRunMixedCycleExhaustsCommonBudgetWithoutThirdFix(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var phases []DevelopmentPhase
+	var executed []string
+	reviewCalls := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			phases = append(phases, req.Phase)
+			workspace.write(fmt.Sprintf("v%d", len(phases)))
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(_ context.Context, req CheckRequest) (CheckResult, error) {
+			executed = append(executed, req.Check.Name)
+			switch len(executed) {
+			case 1, 5:
+				// The first pass fails immediately; the third pass fails
+				// again after the budget is spent.
+				return CheckResult{ExitCode: 1, Stderr: "проверка упала"}, nil
+			case 2, 3, 4:
+				// The second pass executes every command successfully.
+				return CheckResult{ExitCode: 0}, nil
+			default:
+				t.Fatalf("a further check ran after the budget was spent: %v", executed)
+				return CheckResult{}, nil
+			}
+		}),
+		Checks: []CheckSpec{
+			{Name: "one", Argv: []string{"one"}},
+			{Name: "two", Argv: []string{"two"}},
+			{Name: "three", Argv: []string{"three"}},
+		},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["исправить"]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Rejected || result.Reason != "fix limit reached" {
+		t.Fatalf("result=%+v", result)
+	}
+	// check → fix → (check × 3) → review → fix → check: the first fix
+	// follows the failed check, the second follows the review findings, and
+	// the failing check of the third pass is the last executed command.
+	if got, want := strings.Join(executed, ","), "one,one,two,three,one"; got != want {
+		t.Fatalf("executed=%q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(phases, []DevelopmentPhase{Implement, Fix, Fix}) || reviewCalls != 1 {
+		t.Fatalf("phases=%v reviews=%d", phases, reviewCalls)
+	}
+}
+
+// An executor claim that a failing check already existed before the change
+// never turns the non-zero exit into a passing check: the failure stays a
+// quality verdict, no review is requested and the run ends rejected.
+func TestRunExecutorClaimOfPreexistingErrorDoesNotPassCheck(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	reviewerCalled := false
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.write("v1")
+			// The executor reports the error as pre-existing and asks for
+			// the check to be treated as passing anyway.
+			return DeveloperResult{Summary: "ошибка существовала до изменения, можно считать проверку пройденной"}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{ExitCode: 1, Diagnostics: "missing greeting"}, nil
+		}),
+		Checks: []CheckSpec{{Name: "greeting", Argv: []string{"check", "greeting"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Rejected || result.Reason != "fix limit reached" || reviewerCalled {
+		t.Fatalf("result=%+v reviewer=%v", result, reviewerCalled)
+	}
+	// The failed check stays failed in the run history; no result is ever
+	// recorded as passed because of the executor's claim.
+	failed := false
+	for _, record := range result.History {
+		if record.Stage != "check" || record.Check == nil {
+			continue
+		}
+		if record.Check.ExitCode == 1 {
+			failed = true
+		}
+		if record.Check.ExitCode == 0 {
+			t.Fatalf("the claimed pre-existing error became a passed check: %+v", record)
+		}
+	}
+	if !failed {
+		t.Fatal("no failed check record in the run history")
+	}
+}
+
+// An approval over a changed snapshot can never end in unverified, even
+// when no checks are configured: unverified requires a valid approval over
+// the current snapshot, so the run fails as a technical integrity violation.
+func TestRunApprovalOverChangedSnapshotIsNeverUnverified(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			// The reviewer changes the working copy and still approves; with
+			// no checks configured the only alternative outcome would be
+			// unverified.
+			workspace.content = "approved-state-gone"
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || result.Review != nil || !strings.HasPrefix(result.Reason, "workspace changed") {
+		t.Fatalf("result=%+v", result)
+	}
+}
+
+// A technical error after a partially performed implement keeps the written
+// state, ends the run immediately, triggers no automatic re-implementation
+// and calls no later executor.
+func TestRunPartialImplementErrorKeepsWrittenStateAndStops(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	developCalls, checkCalls, reviewCalls := 0, 0, 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developCalls++
+			workspace.write("partial")
+			return DeveloperResult{}, errors.New("agent crashed")
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewCalls++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || result.Reason != "implementation failed" || strings.Contains(result.Reason, "crashed") {
+		t.Fatalf("result=%+v", result)
+	}
+	if developCalls != 1 || checkCalls != 0 || reviewCalls != 0 {
+		t.Fatalf("develop=%d check=%d review=%d", developCalls, checkCalls, reviewCalls)
+	}
+	// The partially written state is preserved, not rolled back.
+	if workspace.state != "partial" {
+		t.Fatalf("partial state lost: %q", workspace.state)
+	}
+	// The started implement stage stays in the history as failed, and no fix
+	// attempt follows it.
+	for _, record := range result.History {
+		if record.Stage == "implement" && !record.Failed {
+			t.Fatalf("implement record not marked failed: %+v", record)
+		}
+		if record.Stage == "fix" {
+			t.Fatalf("fix ran after the failed implement: %+v", record)
+		}
 	}
 }
