@@ -40,12 +40,28 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "second.txt"), []byte("two"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second, err := workspace.Diff(context.Background(), dir, baseline)
+	// The recorded snapshot stays immutable: its diff describes only the
+	// state captured for it, not the later working copy change.
+	firstComparison, err := workspace.Diff(context.Background(), dir, baseline, first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ID == baseline.Index || second == "" || !strings.Contains(second, "first.txt") || !strings.Contains(second, "second.txt") {
-		t.Fatalf("baseline was not preserved: first=%q diff=%q", first.ID, second)
+	if first.ID == baseline.Index || !strings.Contains(firstComparison.Diff, "first.txt") || strings.Contains(firstComparison.Diff, "second.txt") {
+		t.Fatalf("snapshot was not immutable: first=%q diff=%q", first.ID, firstComparison.Diff)
+	}
+	if !reflect.DeepEqual(firstComparison.ChangedPaths, []string{"first.txt"}) {
+		t.Fatalf("changed paths=%v", firstComparison.ChangedPaths)
+	}
+	second, err := workspace.Snapshot(context.Background(), dir, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondComparison, err := workspace.Diff(context.Background(), dir, baseline, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(secondComparison.Diff, "first.txt") || !strings.Contains(secondComparison.Diff, "second.txt") {
+		t.Fatalf("baseline was not preserved: diff=%q", secondComparison.Diff)
 	}
 }
 
@@ -67,12 +83,12 @@ func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := workspace.Diff(context.Background(), dir, baseline)
+	comparison, err := workspace.Diff(context.Background(), dir, baseline, before)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.ID != after.ID || diff == "" {
-		t.Fatalf("expected unchanged attempt with non-empty baseline diff: before=%q after=%q diff=%q", before.ID, after.ID, diff)
+	if before.ID != after.ID || comparison.Diff == "" || !reflect.DeepEqual(comparison.ChangedPaths, []string{"changed.txt"}) {
+		t.Fatalf("expected unchanged attempt with non-empty baseline diff: before=%q after=%q diff=%q paths=%v", before.ID, after.ID, comparison.Diff, comparison.ChangedPaths)
 	}
 }
 

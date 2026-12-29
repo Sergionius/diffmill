@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -11,9 +13,10 @@ import (
 )
 
 func TestSnapshotDoesNotModifyRealIndex(t *testing.T) {
+	ctx := context.Background()
 	dir := gitTestRepo(t)
 	ws := Workspace{}
-	base, err := ws.Baseline(context.Background(), dir)
+	base, err := ws.Baseline(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,15 +24,28 @@ func TestSnapshotDoesNotModifyRealIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ws.Snapshot(context.Background(), dir, base); err != nil {
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
 		t.Fatal(err)
 	}
-	indexAfter, _, err := command(context.Background(), dir, nil, "write-tree")
+	if _, err := ws.Diff(ctx, dir, base, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	indexAfter, _, err := command(ctx, dir, nil, "write-tree")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if indexBefore != strings.TrimSpace(indexAfter) {
 		t.Fatalf("real index changed: before=%q after=%q", indexBefore, indexAfter)
+	}
+	// No temporary index file or leftover lock file may survive the
+	// snapshot and diff operations.
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".git", "diffmill-index-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("temporary index files left behind: %v", leftovers)
 	}
 }
 
@@ -40,5 +56,179 @@ func TestSnapshotValuesAreComparable(t *testing.T) {
 	}
 	if (engine.Snapshot{ID: "tree"}) != (engine.Snapshot{ID: "tree"}) {
 		t.Fatal("snapshot should be a comparable value")
+	}
+}
+
+func TestSnapshotDiffDescribesOnlyCapturedState(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// State A: greeting.txt modified once.
+	if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshotA, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// State B: the same file changes again after the snapshot was captured.
+	if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := ws.Diff(ctx, dir, base, snapshotA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(comparison.Diff, "A") || strings.Contains(comparison.Diff, "B") {
+		t.Fatalf("snapshot diff leaked later working copy state: %q", comparison.Diff)
+	}
+	if !reflect.DeepEqual(comparison.ChangedPaths, []string{"greeting.txt"}) {
+		t.Fatalf("changed paths=%v", comparison.ChangedPaths)
+	}
+	snapshotB, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshotB.ID == snapshotA.ID {
+		t.Fatal("state B produced the same snapshot identifier as state A")
+	}
+	bComparison, err := ws.Diff(ctx, dir, base, snapshotB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bComparison.Diff, "B") || strings.Contains(bComparison.Diff, "A") {
+		t.Fatalf("snapshot B diff is not self-consistent: %q", bComparison.Diff)
+	}
+}
+
+func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	specials := []string{
+		"отчёт.txt",                         // cyrillic
+		"with space.txt",                    // space
+		filepath.FromSlash("see b/ref.txt"), // path containing the ` b/` sequence
+		"with\ttab.txt",                     // tab
+		"with\nnewline.txt",                 // newline
+	}
+	for _, name := range specials {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitTest(t, dir, "add", "-A")
+	gitTest(t, dir, "commit", "-q", "-m", "special names")
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Creation, deletion, rename, content change and mode change.
+	if err := os.WriteFile(filepath.Join(dir, "new файл.txt"), []byte("added\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "отчёт.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "with space.txt"), filepath.Join(dir, "with space v2.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "with\ttab.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "with\nnewline.txt"), []byte("changed too\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "see b", "ref.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := ws.Diff(ctx, dir, base, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := append([]string(nil), comparison.ChangedPaths...)
+	sort.Strings(got)
+	want := []string{
+		"new файл.txt",
+		"see b/ref.txt",
+		"with\ttab.txt",
+		"with\nnewline.txt",
+		"with space v2.txt",
+		"with space.txt",
+		"отчёт.txt",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed paths=%q, want %q", got, want)
+	}
+}
+
+func TestDiffRejectsRealBinaryChanges(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte{0x4d, 0x5a, 0x00, 0x01, 0xff, 0x00, 0x00, 0xfe}
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := ws.Diff(ctx, dir, base, snapshot)
+	if err == nil {
+		t.Fatalf("expected binary change to be rejected, got %+v", comparison)
+	}
+	if !strings.Contains(err.Error(), "binary changes are not supported") || !strings.Contains(err.Error(), "blob.bin") {
+		t.Fatalf("unsafe or unspecific binary reason: %v", err)
+	}
+	indexAfter, _, err := command(ctx, dir, nil, "write-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Index != strings.TrimSpace(indexAfter) {
+		t.Fatal("real index changed while rejecting binary changes")
+	}
+}
+
+func TestDiffTreatsBinaryMarkersInTextAsText(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "GIT binary patch\nBinary files a/x and b/x differ\nliteral 1234\n"
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ws.Snapshot(ctx, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := ws.Diff(ctx, dir, base, snapshot)
+	if err != nil {
+		t.Fatalf("text mentioning binary markers must not be rejected: %v", err)
+	}
+	if !strings.Contains(comparison.Diff, "GIT binary patch") || !strings.Contains(comparison.Diff, "Binary files a/x and b/x differ") {
+		t.Fatalf("diff lost the text content: %q", comparison.Diff)
+	}
+	if !reflect.DeepEqual(comparison.ChangedPaths, []string{"notes.md"}) {
+		t.Fatalf("changed paths=%v", comparison.ChangedPaths)
 	}
 }

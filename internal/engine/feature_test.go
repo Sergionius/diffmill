@@ -21,10 +21,9 @@ func (stableWorkspace) Verify(context.Context, string, Baseline) error { return 
 func (stableWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot, error) {
 	return Snapshot{ID: "tree"}, nil
 }
-func (stableWorkspace) Diff(context.Context, string, Baseline) (string, error) {
-	return "diff from baseline", nil
+func (stableWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Comparison, error) {
+	return Comparison{Diff: "diff from baseline"}, nil
 }
-func (stableWorkspace) Unchanged(context.Context, string, Baseline) (bool, error) { return false, nil }
 
 func (w *memoryWorkspace) Baseline(context.Context, string) (Baseline, error) {
 	return Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
@@ -43,11 +42,8 @@ func (w *memoryWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot,
 		return Snapshot{ID: "snapshot-3"}, nil
 	}
 }
-func (w *memoryWorkspace) Diff(context.Context, string, Baseline) (string, error) {
-	return "diff from baseline", nil
-}
-func (w *memoryWorkspace) Unchanged(context.Context, string, Baseline) (bool, error) {
-	return false, nil
+func (w *memoryWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Comparison, error) {
+	return Comparison{Diff: "diff from baseline"}, nil
 }
 
 type plannerStub func(context.Context, PlanRequest) (PlanResult, error)
@@ -341,5 +337,84 @@ func TestRunRejectsEmptyTrimmedPlan(t *testing.T) {
 	})
 	if result.State != domain.Failed || called {
 		t.Fatalf("result=%+v developerCalled=%v", result, called)
+	}
+}
+
+// statefulWorkspace models a working copy whose state is captured into
+// immutable snapshots. It records the call order so the test can prove that
+// the engine captures the snapshot before requesting the diff and that the
+// diff is derived from the captured snapshot only.
+type statefulWorkspace struct {
+	calls   []string
+	content string
+}
+
+func (w *statefulWorkspace) Baseline(context.Context, string) (Baseline, error) {
+	return Baseline{Head: "head", Branch: "main", Index: "tree-clean"}, nil
+}
+func (w *statefulWorkspace) Verify(context.Context, string, Baseline) error { return nil }
+func (w *statefulWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot, error) {
+	w.calls = append(w.calls, "snapshot:"+w.content)
+	return Snapshot{ID: "tree-" + w.content}, nil
+}
+func (w *statefulWorkspace) Diff(_ context.Context, _ string, b Baseline, s Snapshot) (Comparison, error) {
+	w.calls = append(w.calls, "diff:"+s.ID)
+	// Identical recorded trees produce no diff, like the real adapter.
+	if s.ID == b.Index {
+		return Comparison{}, nil
+	}
+	// The text deliberately contains markers that the removed diffPaths
+	// parser would misinterpret; the engine must not derive paths from it.
+	text := "diff --git a/decoy b/decoy b/trap\n" + s.ID
+	return Comparison{Diff: text, ChangedPaths: []string{"actual/from/snapshot.txt"}}, nil
+}
+
+func TestRunCapturesSnapshotOnceAndDerivesDiffFromIt(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, _ DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Accepted {
+		t.Fatalf("result=%+v", result)
+	}
+	// The attempt snapshot is captured before the diff and the diff is
+	// requested for exactly that captured snapshot.
+	if len(workspace.calls) < 5 || workspace.calls[2] != "snapshot:v1" || workspace.calls[3] != "diff:tree-v1" {
+		t.Fatalf("workspace calls=%v", workspace.calls)
+	}
+	if result.Diff != "diff --git a/decoy b/decoy b/trap\ntree-v1" {
+		t.Fatalf("diff=%q", result.Diff)
+	}
+	// Changed paths come from the typed comparison value, not from parsing
+	// the diff text with its decoy path markers.
+	if strings.Join(result.ChangedPaths, ",") != "actual/from/snapshot.txt" {
+		t.Fatalf("changed paths=%v", result.ChangedPaths)
+	}
+}
+
+func TestRunRejectsAttemptWithoutChanges(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	reviewerCalled := false
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
+		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Rejected || result.Reason != "no changes" || reviewerCalled {
+		t.Fatalf("result=%+v reviewerCalled=%v", result, reviewerCalled)
 	}
 }

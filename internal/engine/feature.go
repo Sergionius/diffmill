@@ -65,24 +65,26 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
 			return workspaceError(ctx, err)
 		}
-		diff, err := deps.Workspace.Diff(ctx, req.Workdir, baseline)
+		// One immutable snapshot per attempt: the expected state after
+		// implement or fix is captured once, and the full diff as well as the
+		// changed paths are derived from that recorded tree instead of an
+		// independent reread of the mutable working copy. A fix gets a fresh
+		// snapshot on the next loop, while the baseline remains immutable.
+		expected, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
+		if err != nil {
+			return Result{State: domain.Failed, Reason: "snapshot failed"}
+		}
+		comparison, err := deps.Workspace.Diff(ctx, req.Workdir, baseline, expected)
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "diff failed"}
 		}
-		if strings.TrimSpace(diff) == "" {
+		if strings.TrimSpace(comparison.Diff) == "" {
 			return Result{State: domain.Rejected, Reason: "no changes"}
-		}
-
-		// Snapshot immediately before every check pass. A fix gets a fresh
-		// snapshot on the next loop, while the baseline remains immutable.
-		checkedSnapshot, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "snapshot failed"}
 		}
 		if result, done := contextResult(ctx); done {
 			return result
 		}
-		checks, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: diff})
+		checks, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: comparison.Diff})
 		if err != nil {
 			return terminalError(err, "check failed")
 		}
@@ -92,13 +94,13 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			check := checks[i]
 			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check})
 			if check.ExitCode != 0 && !check.Skipped {
-				if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+				if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
 					return failedWorkspace(err)
 				}
 				if !req.Policy.CanFix(fixes) {
-					return Result{State: domain.Rejected, Diff: diff, Reason: "fix limit reached"}
+					return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
 				}
-				result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Check: &check}, &fixes, &history)
+				result, terminal := fix(ctx, req, deps, baseline, planText, comparison.Diff, FixReason{Check: &check}, &fixes, &history)
 				if terminal {
 					return result
 				}
@@ -109,7 +111,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if fixed {
 			continue
 		}
-		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
 
@@ -132,12 +134,12 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if result, done := contextResult(ctx); done {
 			return result
 		}
-		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: diff, Checks: reviewChecks})
+		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: comparison.Diff, Checks: reviewChecks})
 		if err != nil {
 			return terminalError(err, "review failed")
 		}
 		history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1})
-		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
 		review, err := parseReview(raw.Raw)
@@ -155,7 +157,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			if err != nil {
 				return Result{State: domain.Failed, Reason: "snapshot failed"}
 			}
-			if currentSnapshot.ID != checkedSnapshot.ID {
+			if currentSnapshot.ID != expected.ID {
 				return failedWorkspace(errors.New("workspace changed before final result"))
 			}
 			allPassed := len(checks) > 0
@@ -165,15 +167,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				}
 			}
 			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
-				Diff: diff, Checks: checkDomains(checks), Review: review,
+				Diff: comparison.Diff, Checks: checkDomains(checks), Review: review,
 				HasReview: true, HasChecks: allPassed, CurrentSnapshot: true,
 			})
-			return Result{State: state, Diff: diff, ChangedPaths: diffPaths(diff), Review: &review}
+			return Result{State: state, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review}
 		}
 		if !req.Policy.CanFix(fixes) {
-			return Result{State: domain.Rejected, Diff: diff, ChangedPaths: diffPaths(diff), Review: &review, Reason: "fix limit reached"}
+			return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Findings: review.Findings}, &fixes, &history)
+		result, terminal := fix(ctx, req, deps, baseline, planText, comparison.Diff, FixReason{Findings: review.Findings}, &fixes, &history)
 		if terminal {
 			result.Review = &review
 			return result
@@ -267,27 +269,6 @@ func tail(value string, maxBytes int) string {
 		return value
 	}
 	return value[len(value)-maxBytes:]
-}
-
-func diffPaths(diff string) []string {
-	seen := make(map[string]bool)
-	var paths []string
-	for _, line := range strings.Split(diff, "\n") {
-		if !strings.HasPrefix(line, "diff --git a/") {
-			continue
-		}
-		parts := strings.SplitN(strings.TrimPrefix(line, "diff --git a/"), " b/", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		for _, path := range parts {
-			if !seen[path] {
-				seen[path] = true
-				paths = append(paths, path)
-			}
-		}
-	}
-	return paths
 }
 
 func failedWorkspace(err error) Result {

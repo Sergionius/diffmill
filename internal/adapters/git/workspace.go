@@ -84,54 +84,6 @@ func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baselin
 	return nil
 }
 
-func (Workspace) Snapshot(ctx context.Context, dir string, b engine.Baseline) (engine.Snapshot, error) {
-	root, err := repositoryRoot(ctx, dir)
-	if err != nil {
-		return engine.Snapshot{}, err
-	}
-	index, cleanup, err := temporaryIndex(ctx, root, b.Head)
-	if err != nil {
-		return engine.Snapshot{}, err
-	}
-	defer cleanup()
-	if _, stderr, err := command(ctx, root, []string{"GIT_INDEX_FILE=" + index}, "add", "-A", "--", "."); err != nil {
-		return engine.Snapshot{}, fmt.Errorf("cannot stage snapshot: %w", withGitOutput(err, stderr))
-	}
-	tree, stderr, err := command(ctx, root, []string{"GIT_INDEX_FILE=" + index}, "write-tree")
-	if err != nil {
-		return engine.Snapshot{}, fmt.Errorf("cannot write snapshot tree: %w", withGitOutput(err, stderr))
-	}
-	return engine.Snapshot{ID: strings.TrimSpace(tree)}, nil
-}
-
-func (w Workspace) Diff(ctx context.Context, dir string, b engine.Baseline) (string, error) {
-	root, err := repositoryRoot(ctx, dir)
-	if err != nil {
-		return "", err
-	}
-	index, cleanup, err := temporaryIndex(ctx, root, b.Head)
-	if err != nil {
-		return "", err
-	}
-	defer cleanup()
-	if _, stderr, err := command(ctx, root, []string{"GIT_INDEX_FILE=" + index}, "add", "-A", "--", "."); err != nil {
-		return "", fmt.Errorf("cannot stage diff snapshot: %w", withGitOutput(err, stderr))
-	}
-	diff, stderr, err := command(ctx, root, []string{"GIT_INDEX_FILE=" + index}, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", b.Head, "--")
-	if err != nil {
-		return "", fmt.Errorf("cannot produce complete diff: %w", withGitOutput(err, stderr))
-	}
-	if strings.Contains(diff, "GIT binary patch") || strings.Contains(diff, "Binary files") {
-		return "", fmt.Errorf("binary changes are not supported")
-	}
-	return diff, nil
-}
-
-func (Workspace) Unchanged(ctx context.Context, dir string, b engine.Baseline) (bool, error) {
-	d, err := (Workspace{}).Diff(ctx, dir, b)
-	return d == "", err
-}
-
 // repositoryRoot resolves the canonical working copy root through Git so all
 // adapter operations cover the whole repository regardless of the directory
 // the run started in. No global os.Chdir is involved.
@@ -161,32 +113,6 @@ func currentBranch(ctx context.Context, dir string) (string, error) {
 		return "", nil
 	}
 	return "", fmt.Errorf("cannot resolve current branch: %w", withGitOutput(err, stderr))
-}
-
-func temporaryIndex(ctx context.Context, dir, head string) (string, func(), error) {
-	stdout, stderr, err := command(ctx, dir, nil, "rev-parse", "--git-dir")
-	if err != nil {
-		return "", func() {}, fmt.Errorf("cannot locate Git directory: %w", withGitOutput(err, stderr))
-	}
-	path := strings.TrimSpace(stdout)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	f, err := os.CreateTemp(path, "diffmill-index-")
-	if err != nil {
-		return "", func() {}, err
-	}
-	name := f.Name()
-	if err := f.Close(); err != nil {
-		os.Remove(name)
-		return "", func() {}, err
-	}
-	cleanup := func() { _ = os.Remove(name) }
-	if _, stderr, err := command(ctx, dir, []string{"GIT_INDEX_FILE=" + name}, "read-tree", head); err != nil {
-		cleanup()
-		return "", func() {}, fmt.Errorf("cannot initialize snapshot index: %w", withGitOutput(err, stderr))
-	}
-	return name, cleanup, nil
 }
 
 func operationInProgress(ctx context.Context, dir string) error {

@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -79,12 +81,19 @@ func TestSnapshotTracksFilesModesAndIgnoresIgnoredFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := ws.Diff(ctx, dir, base)
+	comparison, err := ws.Diff(ctx, dir, base, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.ID == base.Index || !strings.Contains(diff, "new.txt") || strings.Contains(diff, "not in snapshot") || !strings.Contains(diff, "old mode") {
-		t.Fatalf("unexpected snapshot diff: %q", diff)
+	if snapshot.ID == base.Index || !strings.Contains(comparison.Diff, "new.txt") || strings.Contains(comparison.Diff, "not in snapshot") || !strings.Contains(comparison.Diff, "old mode") {
+		t.Fatalf("unexpected snapshot diff: %q", comparison.Diff)
+	}
+	// Creation, mode change and deletion are each reported as a changed path.
+	got := append([]string(nil), comparison.ChangedPaths...)
+	sort.Strings(got)
+	want := []string{"greeting.txt", "new.txt", "old.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed paths=%v, want %v", got, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ignored")); err != nil {
 		t.Fatal(err)
@@ -157,7 +166,7 @@ func TestAdapterControlsWholeRepositoryFromNestedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := ws.Diff(ctx, nested, base)
+	comparison, err := ws.Diff(ctx, nested, base, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,9 +174,15 @@ func TestAdapterControlsWholeRepositoryFromNestedDirectory(t *testing.T) {
 		t.Fatal("snapshot ignored working copy changes")
 	}
 	for _, path := range []string{"svc/api.txt", "app/extra.txt", "web/index.html"} {
-		if !strings.Contains(diff, path) {
-			t.Fatalf("diff misses %s from a sibling directory: %q", path, diff)
+		if !strings.Contains(comparison.Diff, path) {
+			t.Fatalf("diff misses %s from a sibling directory: %q", path, comparison.Diff)
 		}
+	}
+	got := append([]string(nil), comparison.ChangedPaths...)
+	sort.Strings(got)
+	want := []string{"app/extra.txt", "svc/api.txt", "web/index.html"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed paths=%v, want %v", got, want)
 	}
 
 	t.Run("change outside launch directory is detected", func(t *testing.T) {
@@ -181,12 +196,12 @@ func TestAdapterControlsWholeRepositoryFromNestedDirectory(t *testing.T) {
 		if after.ID == snapshot.ID {
 			t.Fatal("change outside the launch subdirectory was not detected")
 		}
-		outside, err := ws.Diff(ctx, nested, base)
+		outside, err := ws.Diff(ctx, nested, base, after)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(outside, "app/ui.txt") {
-			t.Fatalf("diff misses change outside the launch directory: %q", outside)
+		if !strings.Contains(outside.Diff, "app/ui.txt") {
+			t.Fatalf("diff misses change outside the launch directory: %q", outside.Diff)
 		}
 	})
 }
@@ -241,12 +256,12 @@ func TestAdapterIgnoresPlantedIndexEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := ws.Diff(ctx, dir, base)
+	comparison, err := ws.Diff(ctx, dir, base, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.ID == base.Index || !strings.Contains(diff, "new.txt") {
-		t.Fatalf("snapshot did not capture the working copy under planted environment: %q", diff)
+	if snapshot.ID == base.Index || !strings.Contains(comparison.Diff, "new.txt") {
+		t.Fatalf("snapshot did not capture the working copy under planted environment: %q", comparison.Diff)
 	}
 	indexAfter, _, err := command(ctx, dir, nil, "write-tree")
 	if err != nil {
@@ -291,12 +306,12 @@ func TestGitWarningsOnStderrDoNotPolluteAdapterOutput(t *testing.T) {
 	if strings.Contains(snapshot.ID, "trace:") || len(snapshot.ID) != 40 {
 		t.Fatalf("stderr trace polluted snapshot id: %q", snapshot.ID)
 	}
-	diff, err := ws.Diff(ctx, dir, base)
+	diff, err := ws.Diff(ctx, dir, base, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(diff, "trace:") {
-		t.Fatalf("stderr trace polluted diff: %q", diff)
+	if strings.Contains(diff.Diff, "trace:") {
+		t.Fatalf("stderr trace polluted diff: %q", diff.Diff)
 	}
 }
 

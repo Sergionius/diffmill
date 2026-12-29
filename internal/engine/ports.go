@@ -14,12 +14,26 @@ type Reviewer interface {
 type Checker interface {
 	Check(context.Context, CheckRequest) ([]CheckResult, error)
 }
+
+// Comparison is the typed result of comparing the original baseline with one
+// already captured snapshot: the full diff text and the changed paths. The
+// paths are reported by the adapter in machine-readable form, never parsed
+// back out of the diff text.
+type Comparison struct {
+	Diff         string
+	ChangedPaths []string
+}
+
+// Workspace separates capturing the identifier of the current working copy
+// state (Snapshot) from obtaining the details of an already captured
+// snapshot (Diff). Diff receives the explicit target snapshot identifier and
+// must derive the diff and changed paths from the recorded snapshot only,
+// without re-reading the mutable working copy.
 type Workspace interface {
 	Baseline(context.Context, string) (Baseline, error)
 	Verify(context.Context, string, Baseline) error
 	Snapshot(context.Context, string, Baseline) (Snapshot, error)
-	Diff(context.Context, string, Baseline) (string, error)
-	Unchanged(context.Context, string, Baseline) (bool, error)
+	Diff(context.Context, string, Baseline, Snapshot) (Comparison, error)
 }
 type Dependencies struct {
 	Planner   Planner
