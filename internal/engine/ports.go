@@ -12,7 +12,7 @@ type Reviewer interface {
 	Review(context.Context, ReviewRequest) (ReviewResult, error)
 }
 type Checker interface {
-	Check(context.Context, CheckRequest) (CheckResult, error)
+	Check(context.Context, CheckRequest) ([]CheckResult, error)
 }
 type Workspace interface {
 	Baseline(context.Context, string) (Baseline, error)

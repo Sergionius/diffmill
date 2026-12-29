@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
@@ -38,6 +39,8 @@ type CheckRequest struct {
 type CheckResult struct {
 	Argv        []string
 	ExitCode    int
+	Stdout      string
+	Stderr      string
 	Diagnostics string
 	Skipped     bool
 }
@@ -53,8 +56,16 @@ type RunRequest struct {
 	Task, Workdir string
 	Policy        domain.Policy
 }
+type StageRecord struct {
+	Stage   string
+	Attempt int
+	Check   *CheckResult
+	Review  *domain.Review
+}
+
 type Result struct {
 	State        domain.State
 	Diff, Reason string
 	Review       *domain.Review
+	History      []StageRecord
 }

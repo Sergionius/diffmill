@@ -9,46 +9,61 @@ import (
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
-func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
+func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	history := make([]StageRecord, 0)
+	defer func() { result.History = history }()
+
 	if err := validate(req, deps); err != nil {
 		return Result{State: domain.Failed, Reason: err.Error()}
 	}
-	if err := ctx.Err(); err != nil {
-		return Result{State: domain.Interrupted, Reason: err.Error()}
+	if result, done := contextResult(ctx); done {
+		return result
 	}
 	baseline, err := deps.Workspace.Baseline(ctx, req.Workdir)
 	if err != nil {
-		return Result{State: domain.Failed, Reason: "workspace unavailable"}
+		return terminalError(err, "workspace unavailable")
 	}
 	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
-		return failedWorkspace(err)
+		return workspaceError(ctx, err)
+	}
+
+	if result, done := contextResult(ctx); done {
+		return result
 	}
 	plan, err := deps.Planner.Plan(ctx, PlanRequest{Task: req.Task, Workdir: req.Workdir})
 	planText := strings.TrimSpace(plan.Plan)
-	if err != nil || planText == "" {
+	if err != nil {
+		return terminalError(err, "planning failed")
+	}
+	if planText == "" {
 		return Result{State: domain.Failed, Reason: "planning failed"}
 	}
+	history = append(history, StageRecord{Stage: "plan", Attempt: 1})
 	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
 		return failedWorkspace(err)
 	}
-	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Phase: Implement}); err != nil {
-		return Result{State: domain.Failed, Reason: "implementation failed"}
+
+	if result, done := contextResult(ctx); done {
+		return result
 	}
+	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Phase: Implement}); err != nil {
+		return terminalError(err, "implementation failed")
+	}
+	history = append(history, StageRecord{Stage: "implement", Attempt: 1})
 	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-		return failedWorkspace(err)
+		return workspaceError(ctx, err)
 	}
 
 	fixes := 0
-	var history []attemptRecord
 	for {
-		if err := ctx.Err(); err != nil {
-			return Result{State: domain.Interrupted, Reason: err.Error()}
+		if result, done := contextResult(ctx); done {
+			return result
 		}
 		if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-			return failedWorkspace(err)
+			return workspaceError(ctx, err)
 		}
 		diff, err := deps.Workspace.Diff(ctx, req.Workdir, baseline)
 		if err != nil {
@@ -58,34 +73,69 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 			return Result{State: domain.Rejected, Reason: "no changes"}
 		}
 
+		// Snapshot immediately before every check pass. A fix gets a fresh
+		// snapshot on the next loop, while the baseline remains immutable.
 		checkedSnapshot, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "snapshot failed"}
 		}
-		check, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: diff})
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "check failed"}
+		if result, done := contextResult(ctx); done {
+			return result
 		}
-		check = normalizeCheck(check)
-		history = append(history, attemptRecord{Check: &check})
+		checks, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: diff})
+		if err != nil {
+			return terminalError(err, "check failed")
+		}
+		checks = normalizeChecks(checks)
+		fixed := false
+		for i := range checks {
+			check := checks[i]
+			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check})
+			if check.ExitCode != 0 && !check.Skipped {
+				if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
+					return failedWorkspace(err)
+				}
+				if !req.Policy.CanFix(fixes) {
+					return Result{State: domain.Rejected, Diff: diff, Reason: "fix limit reached"}
+				}
+				result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Check: &check}, &fixes, &history)
+				if terminal {
+					return result
+				}
+				fixed = true
+				break
+			}
+		}
+		if fixed {
+			continue
+		}
 		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
-		if check.ExitCode != 0 {
-			if !req.Policy.CanFix(fixes) {
-				return Result{State: domain.Rejected, Diff: diff, Reason: "fix limit reached"}
-			}
-			result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Check: &check}, &fixes)
-			if terminal {
-				return result
-			}
-			continue
-		}
 
-		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: diff, Checks: []CheckResult{check}})
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "review failed"}
+		// An empty result is an explicit skipped check pass. It may be reviewed,
+		// but domain policy will make the final state unverified.
+		reviewChecks := checks
+		if len(reviewChecks) == 0 {
+			reviewChecks = []CheckResult{{Skipped: true}}
+		} else {
+			// Preserve an explicit skipped result for reviewers even when a
+			// checker chooses to return it as its only result.
+			for i := range reviewChecks {
+				if reviewChecks[i].Skipped {
+					reviewChecks = []CheckResult{{Skipped: true}}
+					break
+				}
+			}
 		}
+		if result, done := contextResult(ctx); done {
+			return result
+		}
+		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: diff, Checks: reviewChecks})
+		if err != nil {
+			return terminalError(err, "review failed")
+		}
+		history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1})
 		if err := stableStage(ctx, req.Workdir, baseline, checkedSnapshot, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
@@ -93,7 +143,12 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "invalid review"}
 		}
-		history = append(history, attemptRecord{Review: &review})
+		for i := range history {
+			if history[i].Stage == "review" && history[i].Attempt == fixes+1 && history[i].Review == nil {
+				history[i].Review = &review
+				break
+			}
+		}
 		if review.Verdict == domain.Approve {
 			currentSnapshot, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 			if err != nil {
@@ -102,16 +157,22 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 			if currentSnapshot.ID != checkedSnapshot.ID {
 				return failedWorkspace(errors.New("workspace changed before final result"))
 			}
+			allPassed := len(checks) > 0
+			for _, check := range checks {
+				if check.Skipped || check.ExitCode != 0 {
+					allPassed = false
+				}
+			}
 			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
-				Diff: diff, Checks: []domain.Check{{ExitCode: check.ExitCode}}, Review: review,
-				HasReview: true, HasChecks: !check.Skipped, CurrentSnapshot: true,
+				Diff: diff, Checks: checkDomains(checks), Review: review,
+				HasReview: true, HasChecks: allPassed, CurrentSnapshot: true,
 			})
 			return Result{State: state, Diff: diff, Review: &review}
 		}
 		if !req.Policy.CanFix(fixes) {
 			return Result{State: domain.Rejected, Diff: diff, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Findings: review.Findings}, &fixes)
+		result, terminal := fix(ctx, req, deps, baseline, planText, diff, FixReason{Findings: review.Findings}, &fixes, &history)
 		if terminal {
 			result.Review = &review
 			return result
@@ -119,7 +180,10 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) Result {
 	}
 }
 
-func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff string, reason FixReason, fixes *int) (Result, bool) {
+func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff string, reason FixReason, fixes *int, history *[]StageRecord) (Result, bool) {
+	if result, done := contextResult(ctx); done {
+		return result, true
+	}
 	before, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 	if err != nil {
 		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
@@ -136,10 +200,11 @@ func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseli
 		request.FixContext = &FixContext{Findings: append([]string(nil), reason.Findings...)}
 	}
 	if _, err := deps.Developer.Develop(ctx, request); err != nil {
-		return Result{State: domain.Failed, Reason: "fix failed"}, true
+		return terminalError(err, "fix failed"), true
 	}
+	*history = append(*history, StageRecord{Stage: "fix", Attempt: *fixes})
 	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-		return failedWorkspace(err), true
+		return workspaceError(ctx, err), true
 	}
 	after, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 	if err != nil {
@@ -179,16 +244,21 @@ func stableStage(ctx context.Context, dir string, baseline Baseline, expected Sn
 	return nil
 }
 
-type attemptRecord struct {
-	Check  *CheckResult
-	Review *domain.Review
-}
-
 const maxDiagnosticsBytes = 16 * 1024
 
-func normalizeCheck(check CheckResult) CheckResult {
-	check.Diagnostics = tail(check.Diagnostics, maxDiagnosticsBytes)
-	return check
+func normalizeChecks(checks []CheckResult) []CheckResult {
+	for i := range checks {
+		checks[i].Diagnostics = tail(checks[i].Diagnostics, maxDiagnosticsBytes)
+	}
+	return checks
+}
+
+func checkDomains(checks []CheckResult) []domain.Check {
+	result := make([]domain.Check, 0, len(checks))
+	for _, check := range checks {
+		result = append(result, domain.Check{ExitCode: check.ExitCode})
+	}
+	return result
 }
 
 func tail(value string, maxBytes int) string {
@@ -202,8 +272,32 @@ func failedWorkspace(err error) Result {
 	return Result{State: domain.Failed, Reason: fmt.Sprintf("workspace changed: %v", err)}
 }
 
+func workspaceError(ctx context.Context, err error) Result {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return terminalError(ctxErr, "context error")
+	}
+	return failedWorkspace(err)
+}
+
+func terminalError(err error, fallback string) Result {
+	if errors.Is(err, context.Canceled) {
+		return Result{State: domain.Interrupted, Reason: "context canceled"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Result{State: domain.Failed, Reason: "timeout"}
+	}
+	return Result{State: domain.Failed, Reason: fallback}
+}
+
+func contextResult(ctx context.Context) (Result, bool) {
+	if err := ctx.Err(); err != nil {
+		return terminalError(err, "context error"), true
+	}
+	return Result{}, false
+}
+
 func validate(req RunRequest, d Dependencies) error {
-	if strings.TrimSpace(req.Task) == "" || req.Workdir == "" {
+	if strings.TrimSpace(req.Task) == "" || strings.TrimSpace(req.Workdir) == "" {
 		return errors.New("task and workdir are required")
 	}
 	if !req.Policy.Valid() {

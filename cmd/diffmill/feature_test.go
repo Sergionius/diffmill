@@ -181,8 +181,12 @@ func (f developerFunc) Develop(ctx context.Context, r engine.DeveloperRequest) (
 
 type checkerFunc func(context.Context, engine.CheckRequest) (engine.CheckResult, error)
 
-func (f checkerFunc) Check(ctx context.Context, r engine.CheckRequest) (engine.CheckResult, error) {
-	return f(ctx, r)
+func (f checkerFunc) Check(ctx context.Context, r engine.CheckRequest) ([]engine.CheckResult, error) {
+	result, err := f(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return []engine.CheckResult{result}, nil
 }
 
 type reviewerFunc func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error)

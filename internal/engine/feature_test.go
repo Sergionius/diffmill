@@ -5,11 +5,26 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
 type memoryWorkspace struct{ snapshots int }
+
+type stableWorkspace struct{}
+
+func (stableWorkspace) Baseline(context.Context, string) (Baseline, error) {
+	return Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
+}
+func (stableWorkspace) Verify(context.Context, string, Baseline) error { return nil }
+func (stableWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot, error) {
+	return Snapshot{ID: "tree"}, nil
+}
+func (stableWorkspace) Diff(context.Context, string, Baseline) (string, error) {
+	return "diff from baseline", nil
+}
+func (stableWorkspace) Unchanged(context.Context, string, Baseline) (bool, error) { return false, nil }
 
 func (w *memoryWorkspace) Baseline(context.Context, string) (Baseline, error) {
 	return Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
@@ -49,13 +64,23 @@ func (f developerStub) Develop(ctx context.Context, req DeveloperRequest) (Devel
 
 type checkerStub func(context.Context, CheckRequest) (CheckResult, error)
 
-func (f checkerStub) Check(ctx context.Context, req CheckRequest) (CheckResult, error) {
-	return f(ctx, req)
+func (f checkerStub) Check(ctx context.Context, req CheckRequest) ([]CheckResult, error) {
+	result, err := f(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return []CheckResult{result}, nil
 }
 
 type reviewerStub func(context.Context, ReviewRequest) (ReviewResult, error)
 
 func (f reviewerStub) Review(ctx context.Context, req ReviewRequest) (ReviewResult, error) {
+	return f(ctx, req)
+}
+
+type batchCheckerStub func(context.Context, CheckRequest) ([]CheckResult, error)
+
+func (f batchCheckerStub) Check(ctx context.Context, req CheckRequest) ([]CheckResult, error) {
 	return f(ctx, req)
 }
 
@@ -169,6 +194,132 @@ func TestRunRejectsTerminalDeveloperErrorBeforeAnyPayload(t *testing.T) {
 	})
 	if result.State != domain.Failed || developerCalls != 1 {
 		t.Fatalf("result=%+v calls=%d", result, developerCalls)
+	}
+}
+
+func TestRunValidatesBeforeCallingAnyExecutor(t *testing.T) {
+	called := false
+	result := Run(context.Background(), RunRequest{Task: " ", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { called = true; return PlanResult{}, nil }),
+	})
+	if result.State != domain.Failed || called {
+		t.Fatalf("result=%+v plannerCalled=%v", result, called)
+	}
+}
+
+func TestRunZeroLimitDoesNotFix(t *testing.T) {
+	developers := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developers++
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{ExitCode: 1, Diagnostics: "failure"}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			t.Fatal("review called")
+			return ReviewResult{}, nil
+		}),
+		Workspace: &memoryWorkspace{},
+	})
+	if result.State != domain.Rejected || developers != 1 {
+		t.Fatalf("result=%+v developers=%d", result, developers)
+	}
+}
+
+func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
+	developers := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developers++
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{}, errors.New("cannot start")
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			t.Fatal("review called")
+			return ReviewResult{}, nil
+		}),
+		Workspace: &memoryWorkspace{},
+	})
+	if result.State != domain.Failed || developers != 1 {
+		t.Fatalf("result=%+v developers=%d", result, developers)
+	}
+}
+
+func TestRunAllowsSkippedChecksButReturnsUnverified(t *testing.T) {
+	var reviewed ReviewRequest
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
+		Checker:   batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) { return nil, nil }),
+		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
+			reviewed = req
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: stableWorkspace{},
+	})
+	if result.State != domain.Unverified || len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped {
+		t.Fatalf("result=%+v review=%+v", result, reviewed)
+	}
+}
+
+func TestRunChecksAllCommandsAndStopsReviewAfterFailure(t *testing.T) {
+	checks := 0
+	developers := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developers++
+			return DeveloperResult{}, nil
+		}),
+		Checker: batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) {
+			checks++
+			return []CheckResult{{Argv: []string{"one"}, ExitCode: 0, Stdout: "out"}, {Argv: []string{"two"}, ExitCode: 1, Stderr: "err"}}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			t.Fatal("review called")
+			return ReviewResult{}, nil
+		}),
+		Workspace: &memoryWorkspace{},
+	})
+	if result.State != domain.Rejected || checks != 2 || developers != 2 {
+		t.Fatalf("result=%+v checks=%d developers=%d", result, checks, developers)
+	}
+	if len(result.History) < 3 || result.History[2].Check.Stdout != "out" || result.History[3].Check.Stderr != "err" {
+		t.Fatalf("check history=%+v", result.History)
+	}
+}
+
+func TestRunCancellationAndTimeoutAreTerminal(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	result := Run(cancelled, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { called = true; return PlanResult{}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
+		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{}, nil }),
+		Reviewer:  reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) { return ReviewResult{}, nil }),
+		Workspace: stableWorkspace{},
+	})
+	if result.State != domain.Interrupted || called {
+		t.Fatalf("cancelled result=%+v plannerCalled=%v", result, called)
+	}
+	deadline, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	result = Run(deadline, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
+		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{}, nil }),
+		Reviewer:  reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) { return ReviewResult{}, nil }),
+		Workspace: stableWorkspace{},
+	})
+	if result.State != domain.Failed {
+		t.Fatalf("deadline result=%+v", result)
 	}
 }
 
