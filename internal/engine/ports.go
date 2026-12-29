@@ -11,8 +11,14 @@ type Developer interface {
 type Reviewer interface {
 	Review(context.Context, ReviewRequest) (ReviewResult, error)
 }
+
+// Checker executes exactly one configured check command per call: the
+// request names the single command to run. A command that actually ran
+// reports its result, including a non-zero exit as a quality verdict; a
+// command that could not be started at all is reported as a technical
+// error.
 type Checker interface {
-	Check(context.Context, CheckRequest) ([]CheckResult, error)
+	Check(context.Context, CheckRequest) (CheckResult, error)
 }
 
 // Comparison is the typed result of comparing the original baseline with one
@@ -35,10 +41,15 @@ type Workspace interface {
 	Snapshot(context.Context, string, Baseline) (Snapshot, error)
 	Diff(context.Context, string, Baseline, Snapshot) (Comparison, error)
 }
+
+// Dependencies are the explicitly assembled workflow dependencies. Checks
+// is the ordered list of configured check commands, fully known before the
+// workflow starts. A Checker is required only when Checks is not empty.
 type Dependencies struct {
 	Planner   Planner
 	Developer Developer
 	Reviewer  Reviewer
 	Checker   Checker
 	Workspace Workspace
+	Checks    []CheckSpec
 }

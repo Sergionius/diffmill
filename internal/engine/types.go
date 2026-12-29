@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"io"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
@@ -32,9 +33,21 @@ type FixReason struct {
 	Findings []string
 }
 type DeveloperResult struct{}
+
+// CheckSpec is one explicitly configured check command. The configured
+// checks form an ordered list that is fully known before the workflow
+// starts; it is assembled by the composition root without YAML
+// configuration or automatic command discovery.
+type CheckSpec struct {
+	Name string
+	Argv []string
+}
+
+// CheckRequest carries exactly one configured check command: one Checker
+// call corresponds to one command.
 type CheckRequest struct {
 	Workdir string
-	Diff    string
+	Check   CheckSpec
 }
 type CheckResult struct {
 	Argv        []string
@@ -55,6 +68,10 @@ type RunRequest struct {
 	Context       context.Context
 	Task, Workdir string
 	Policy        domain.Policy
+	// Warnings receives progress warnings while the run is still executing,
+	// for example the notice that no checks are configured. nil discards
+	// them.
+	Warnings io.Writer
 }
 type StageRecord struct {
 	Stage   string

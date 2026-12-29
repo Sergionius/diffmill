@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,25 +46,16 @@ func (f developerStub) Develop(ctx context.Context, req DeveloperRequest) (Devel
 	return f(ctx, req)
 }
 
+// checkerStub executes one configured command per call.
 type checkerStub func(context.Context, CheckRequest) (CheckResult, error)
 
-func (f checkerStub) Check(ctx context.Context, req CheckRequest) ([]CheckResult, error) {
-	result, err := f(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return []CheckResult{result}, nil
+func (f checkerStub) Check(ctx context.Context, req CheckRequest) (CheckResult, error) {
+	return f(ctx, req)
 }
 
 type reviewerStub func(context.Context, ReviewRequest) (ReviewResult, error)
 
 func (f reviewerStub) Review(ctx context.Context, req ReviewRequest) (ReviewResult, error) {
-	return f(ctx, req)
-}
-
-type batchCheckerStub func(context.Context, CheckRequest) ([]CheckResult, error)
-
-func (f batchCheckerStub) Check(ctx context.Context, req CheckRequest) ([]CheckResult, error) {
 	return f(ctx, req)
 }
 
@@ -89,6 +81,7 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
 			return CheckResult{ExitCode: 1, Argv: []string{"go", "test"}, Diagnostics: "failure"}, nil
 		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
@@ -121,6 +114,7 @@ func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
 			}
 			return CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 0}, nil
 		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test", "./..."}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["new finding"]}`}, nil
 		}),
@@ -155,6 +149,7 @@ func TestRunStopsOnInvalidReviewWithoutFix(t *testing.T) {
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Checks:  []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":["unexpected"]}`}, nil
 		}),
@@ -196,6 +191,68 @@ func TestRunValidatesBeforeCallingAnyExecutor(t *testing.T) {
 	}
 }
 
+func TestRunValidatesCheckSpecsBeforeExecutors(t *testing.T) {
+	plannerCalled := false
+	deps := Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			plannerCalled = true
+			return PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			t.Fatal("developer ran despite invalid check configuration")
+			return DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			t.Fatal("reviewer ran despite invalid check configuration")
+			return ReviewResult{}, nil
+		}),
+		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Workspace: &memoryWorkspace{},
+	}
+	for _, checks := range [][]CheckSpec{
+		{{Name: "fmt"}},
+		{{Name: "fmt", Argv: []string{"  "}}},
+		{{Name: "fmt", Argv: []string{"go", "test", ""}}},
+	} {
+		deps.Checks = checks
+		result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+		if result.State != domain.Failed || !strings.HasPrefix(result.Reason, "invalid check command") || plannerCalled {
+			t.Fatalf("checks=%+v result=%+v plannerCalled=%v", checks, result, plannerCalled)
+		}
+	}
+	// Checks configured without a checker are rejected as well.
+	deps.Checks = []CheckSpec{{Name: "fmt", Argv: []string{"go", "test"}}}
+	deps.Checker = nil
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+	if result.State != domain.Failed || result.Reason != "check commands are configured without a checker" || plannerCalled {
+		t.Fatalf("result=%+v plannerCalled=%v", result, plannerCalled)
+	}
+}
+
+func TestRunToleratesCheckerWithoutConfiguredChecks(t *testing.T) {
+	// A checker without configured checks is allowed and never invoked: the
+	// run proceeds without any check command. If the checker were invoked,
+	// its stub error would fail the run.
+	workspace := &memoryWorkspace{}
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{}, errors.New("checker must not run without configured checks")
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Unverified || strings.Contains(result.Reason, "checker") {
+		t.Fatalf("result=%+v", result)
+	}
+}
+
 func TestRunZeroLimitDoesNotFix(t *testing.T) {
 	workspace := &memoryWorkspace{}
 	developers := 0
@@ -209,6 +266,7 @@ func TestRunZeroLimitDoesNotFix(t *testing.T) {
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
 			return CheckResult{ExitCode: 1, Diagnostics: "failure"}, nil
 		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			t.Fatal("review called")
 			return ReviewResult{}, nil
@@ -223,6 +281,7 @@ func TestRunZeroLimitDoesNotFix(t *testing.T) {
 func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
 	workspace := &memoryWorkspace{}
 	developers := 0
+	reviewerCalled := false
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
@@ -233,68 +292,187 @@ func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
 			return CheckResult{}, errors.New("cannot start")
 		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
-			t.Fatal("review called")
-			return ReviewResult{}, nil
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
 		Workspace: workspace,
 	})
-	if result.State != domain.Failed || developers != 1 {
-		t.Fatalf("result=%+v developers=%d", result, developers)
+	// The launch error is a technical failure: failed without a review, no
+	// fix attempt, so the fix budget is not consumed.
+	if result.State != domain.Failed || result.Reason != "check failed" || developers != 1 || reviewerCalled {
+		t.Fatalf("result=%+v developers=%d reviewer=%v", result, developers, reviewerCalled)
 	}
 }
 
-func TestRunAllowsSkippedChecksButReturnsUnverified(t *testing.T) {
+// A run without configured checks never executes or simulates a check
+// command: the warning is observable before the first planner call, the
+// reviewer receives one explicit skipped status, and an approval can only
+// lead to an unverified result.
+func TestRunWarnsNoChecksBeforePlanning(t *testing.T) {
+	var warnings bytes.Buffer
 	workspace := &memoryWorkspace{}
 	var reviewed ReviewRequest
-	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
-		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy(), Warnings: &warnings}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			// The warning must already be observable when the first executor
+			// runs, not only in the final report.
+			if !strings.Contains(warnings.String(), "checks: skipped") {
+				t.Fatal("checks: skipped warning was not emitted before the planner call")
+			}
+			return PlanResult{Plan: "plan"}, nil
+		}),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			workspace.write("v1")
 			return DeveloperResult{}, nil
 		}),
-		Checker: batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) { return nil, nil }),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			t.Fatal("checker must not run without configured checks")
+			return CheckResult{}, nil
+		}),
 		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
 			reviewed = req
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
 		Workspace: workspace,
 	})
-	if result.State != domain.Unverified || len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped {
-		t.Fatalf("result=%+v review=%+v", result, reviewed)
+	if result.State != domain.Unverified {
+		t.Fatalf("result=%+v", result)
+	}
+	if warnings.String() != "checks: skipped\n" {
+		t.Fatalf("warnings=%q", warnings.String())
+	}
+	// The reviewer-facing status is an explicit skipped marker without any
+	// fabricated command.
+	if len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped || reviewed.Checks[0].Argv != nil {
+		t.Fatalf("review checks=%+v", reviewed.Checks)
+	}
+	var checkRecord *StageRecord
+	for i := range result.History {
+		if result.History[i].Stage == "check" {
+			checkRecord = &result.History[i]
+		}
+	}
+	if checkRecord == nil || checkRecord.Check == nil || !checkRecord.Check.Skipped || checkRecord.Check.Argv != nil || checkRecord.Snapshot != "tree-v1" {
+		t.Fatalf("check record=%+v", checkRecord)
 	}
 }
 
 func TestRunChecksAllCommandsAndStopsReviewAfterFailure(t *testing.T) {
 	workspace := &memoryWorkspace{}
-	checks := 0
 	developers := 0
-	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			developers++
 			workspace.write(fmt.Sprintf("v%d", developers))
 			return DeveloperResult{}, nil
 		}),
-		Checker: batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) {
-			checks++
-			return []CheckResult{{Argv: []string{"one"}, ExitCode: 0, Stdout: "out"}, {Argv: []string{"two"}, ExitCode: 1, Stderr: "err"}}, nil
+		Checker: checkerStub(func(_ context.Context, req CheckRequest) (CheckResult, error) {
+			switch strings.Join(req.Check.Argv, " ") {
+			case "one":
+				return CheckResult{ExitCode: 0, Stdout: "out"}, nil
+			case "two":
+				return CheckResult{ExitCode: 1, Stderr: "err"}, nil
+			default:
+				t.Fatalf("unexpected command %v", req.Check.Argv)
+				return CheckResult{}, nil
+			}
 		}),
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			t.Fatal("review called")
 			return ReviewResult{}, nil
 		}),
 		Workspace: workspace,
+		Checks:    []CheckSpec{{Name: "one", Argv: []string{"one"}}, {Name: "two", Argv: []string{"two"}}},
 	})
-	if result.State != domain.Rejected || checks != 2 || developers != 2 {
-		t.Fatalf("result=%+v checks=%d developers=%d", result, checks, developers)
+	if result.State != domain.Rejected || result.Reason != "fix limit reached" || developers != 1 {
+		t.Fatalf("result=%+v developers=%d", result, developers)
 	}
-	if len(result.History) < 3 || result.History[2].Check.Stdout != "out" || result.History[3].Check.Stderr != "err" {
+	// One separate history record per executed command, each keeping its own
+	// streams: the passed first and the failed second.
+	if len(result.History) != 4 || result.History[2].Check.Stdout != "out" || result.History[3].Check.Stderr != "err" {
 		t.Fatalf("check history=%+v", result.History)
 	}
-	// Check results are linked to the expected snapshot of their attempt.
-	if result.History[2].Snapshot != "tree-v1" || result.History[4].Stage != "fix" || result.History[5].Snapshot != "tree-v2" {
-		t.Fatalf("snapshot linkage=%+v", result.History)
+	// Both results stay linked to the expected snapshot of their attempt and
+	// carry the argv of the command they belong to.
+	if result.History[2].Snapshot != "tree-v1" || result.History[3].Snapshot != "tree-v1" ||
+		strings.Join(result.History[2].Check.Argv, " ") != "one" || strings.Join(result.History[3].Check.Argv, " ") != "two" {
+		t.Fatalf("check records=%+v", result.History[2:4])
+	}
+}
+
+func TestRunStopsAfterFirstFailingCheckAndRestartsFromFirstAfterFix(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	var executed []string
+	var developers []DeveloperRequest
+	var reviewed ReviewRequest
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			workspace.write(fmt.Sprintf("v%d", len(developers)+1))
+			developers = append(developers, req)
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(_ context.Context, req CheckRequest) (CheckResult, error) {
+			command := strings.Join(req.Check.Argv, " ")
+			executed = append(executed, command)
+			// The second command of the first pass fails; everything later
+			// passes.
+			if len(executed) == 2 {
+				return CheckResult{ExitCode: 1, Stderr: "two failed"}, nil
+			}
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
+			reviewed = req
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+		Checks: []CheckSpec{
+			{Name: "one", Argv: []string{"one"}},
+			{Name: "two", Argv: []string{"two"}},
+			{Name: "three", Argv: []string{"three"}},
+		},
+	})
+	if result.State != domain.Accepted || len(developers) != 2 {
+		t.Fatalf("result=%+v developers=%d", result, len(developers))
+	}
+	// The first pass stops after the failing second command; the third
+	// command runs only in the second pass, which restarts from the first
+	// command.
+	if got, want := strings.Join(executed, ","), "one,two,one,two,three"; got != want {
+		t.Fatalf("executed=%q, want %q", got, want)
+	}
+	// The fix context names the actually failed command of the first pass.
+	fixContext := developers[1].FixContext
+	if fixContext == nil || fixContext.Check == nil || fixContext.Check.ExitCode != 1 || strings.Join(fixContext.Check.Argv, " ") != "two" {
+		t.Fatalf("fix context=%+v", fixContext)
+	}
+	// The reviewer sees the three passed results of the second pass in
+	// declaration order.
+	if len(reviewed.Checks) != 3 {
+		t.Fatalf("review checks=%+v", reviewed.Checks)
+	}
+	for i, check := range reviewed.Checks {
+		if check.ExitCode != 0 || check.Skipped || strings.Join(check.Argv, " ") != []string{"one", "two", "three"}[i] {
+			t.Fatalf("review check %d=%+v", i, check)
+		}
+	}
+	// History: plan, implement, check×2, fix, check×3, review — one separate
+	// record per executed command, linked to its attempt snapshot.
+	checkRecords := 0
+	for _, record := range result.History {
+		if record.Stage == "check" {
+			checkRecords++
+			if record.Attempt == 1 && record.Snapshot != "tree-v1" || record.Attempt == 2 && record.Snapshot != "tree-v2" {
+				t.Fatalf("check record=%+v", record)
+			}
+		}
+	}
+	if checkRecords != 5 || result.History[4].Stage != "fix" || result.History[8].Stage != "review" {
+		t.Fatalf("history=%+v", result.History)
 	}
 }
 
@@ -385,6 +563,7 @@ func TestRunCapturesSnapshotOnceAndDerivesDiffFromIt(t *testing.T) {
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Checks:  []CheckSpec{{Name: "test", Argv: []string{"make", "check"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
@@ -478,6 +657,7 @@ func TestRunDetectsChangeDuringCheck(t *testing.T) {
 			workspace.content = "mutated" // the file changes while the check runs
 			return CheckResult{ExitCode: 0}, nil
 		}),
+		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			reviewerCalled = true
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
@@ -492,6 +672,44 @@ func TestRunDetectsChangeDuringCheck(t *testing.T) {
 	}
 }
 
+// A working copy mutation by the first check command must stop the run
+// before the second command is even launched.
+func TestRunStopsRemainingCommandsWhenCheckMutatesWorkspace(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	checkCalls := 0
+	reviewerCalled := false
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkCalls++
+			workspace.content = "mutated" // the first check changes the working copy
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Checks: []CheckSpec{
+			{Name: "first", Argv: []string{"first"}},
+			{Name: "second", Argv: []string{"second"}},
+		},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || reviewerCalled {
+		t.Fatalf("result=%+v reviewer=%v", result, reviewerCalled)
+	}
+	if !strings.HasPrefix(result.Reason, "workspace changed") {
+		t.Fatalf("reason=%q", result.Reason)
+	}
+	if checkCalls != 1 {
+		t.Fatalf("remaining commands were launched: %d", checkCalls)
+	}
+}
+
 func TestRunRefusesApprovalWhenSnapshotChangedBeforeResult(t *testing.T) {
 	workspace := &statefulWorkspace{content: "clean"}
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
@@ -501,6 +719,7 @@ func TestRunRefusesApprovalWhenSnapshotChangedBeforeResult(t *testing.T) {
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Checks:  []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			// The reviewer changes the working copy and still approves.
 			workspace.content = "approved-state-gone"

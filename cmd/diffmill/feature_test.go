@@ -129,6 +129,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 			actors.checks = append(actors.checks, r)
 			return r, nil
 		}),
+		Checks: []engine.CheckSpec{{Name: "greeting", Argv: []string{"diffmill-test", "check-greeting"}}},
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			response := `{"verdict":"request-changes","findings":["Добавить !"]}`
@@ -158,6 +159,11 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	}
 	if actors.devs[1].Reason != "missing greeting" || actors.devs[2].Reason != "Добавить !" {
 		t.Fatalf("reasons: %q, %q", actors.devs[1].Reason, actors.devs[2].Reason)
+	}
+	// The check-failure fix context names the command that produced the
+	// failure.
+	if !reflect.DeepEqual(actors.devs[1].FixContext.Check.Argv, []string{"diffmill-test", "check-greeting"}) {
+		t.Fatalf("fix context argv=%v", actors.devs[1].FixContext.Check.Argv)
 	}
 	if !strings.Contains(actors.devs[1].Diff, "Ada") || !strings.Contains(actors.devs[2].Diff, "hello Ada") || actors.devs[2].Task == "" || actors.devs[2].Plan == "" {
 		t.Fatalf("incomplete fix context: %+v", actors.devs[2])
@@ -236,6 +242,7 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 			actors.calls = append(actors.calls, "check")
 			return engine.CheckResult{ExitCode: 0}, nil
 		}),
+		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			reviewDiffs = append(reviewDiffs, req.Diff)
@@ -303,6 +310,7 @@ func TestFeatureReviewerEditInvalidatesApprovalButIsPreserved(t *testing.T) {
 			actors.calls = append(actors.calls, "check")
 			return engine.CheckResult{ExitCode: 0}, nil
 		}),
+		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			// The reviewer edits a real file of the working copy and returns
@@ -415,12 +423,8 @@ func (f developerFunc) Develop(ctx context.Context, r engine.DeveloperRequest) (
 
 type checkerFunc func(context.Context, engine.CheckRequest) (engine.CheckResult, error)
 
-func (f checkerFunc) Check(ctx context.Context, r engine.CheckRequest) ([]engine.CheckResult, error) {
-	result, err := f(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	return []engine.CheckResult{result}, nil
+func (f checkerFunc) Check(ctx context.Context, r engine.CheckRequest) (engine.CheckResult, error) {
+	return f(ctx, r)
 }
 
 type reviewerFunc func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error)

@@ -21,6 +21,9 @@ func Report(r engine.Result) string {
 			fmt.Fprintf(&b, " attempt=%d", stage.Attempt)
 		}
 		if stage.Check != nil {
+			if len(stage.Check.Argv) > 0 {
+				fmt.Fprintf(&b, " command=%q", strings.Join(stage.Check.Argv, " "))
+			}
 			switch {
 			case stage.Check.Skipped:
 				b.WriteString(" checks: skipped")
@@ -70,6 +73,10 @@ func safeReason(reason string) string {
 	case reason == "invalid review":
 		return reason
 	case reason == "feature adapters are not configured":
+		return reason
+	case reason == "check commands are configured without a checker":
+		return reason
+	case strings.HasPrefix(reason, "invalid check command"):
 		return reason
 	case strings.HasPrefix(reason, "workspace changed"):
 		return "workspace changed unexpectedly"

@@ -30,7 +30,9 @@ func Run(ctx context.Context, args []string, workdir string, out, errOut io.Writ
 		fmt.Fprint(errOut, Help)
 		return 2
 	}
-	result := engine.Run(ctx, engine.RunRequest{Task: args[2], Workdir: workdir, Policy: domain.DefaultPolicy()}, deps)
+	// Progress warnings, such as the skipped-checks notice, go to stderr
+	// while the run is still executing.
+	result := engine.Run(ctx, engine.RunRequest{Task: args[2], Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut}, deps)
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)
 }

@@ -46,3 +46,22 @@ func TestReportSkippedChecks(t *testing.T) {
 		t.Fatalf("skipped warning appears after review: %q", got)
 	}
 }
+
+// Every executed check command is reported separately under its own command
+// label, so multiple commands of one attempt stay distinguishable.
+func TestReportLabelsEachExecutedCheck(t *testing.T) {
+	result := engine.Result{
+		State: domain.Rejected,
+		History: []engine.StageRecord{
+			{Stage: "check", Attempt: 1, Check: &engine.CheckResult{Argv: []string{"go", "test", "./..."}, ExitCode: 0}},
+			{Stage: "check", Attempt: 1, Check: &engine.CheckResult{Argv: []string{"go", "vet", "./..."}, ExitCode: 1}},
+		},
+	}
+	got := Report(result)
+	if !strings.Contains(got, `command="go test ./..."`) || !strings.Contains(got, `command="go vet ./..."`) {
+		t.Fatalf("report=%q", got)
+	}
+	if strings.Count(got, "stage: check") != 2 {
+		t.Fatalf("report=%q", got)
+	}
+}

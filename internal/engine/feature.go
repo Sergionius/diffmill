@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/domain"
@@ -12,6 +13,10 @@ import (
 func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	warnings := req.Warnings
+	if warnings == nil {
+		warnings = io.Discard
 	}
 	history := make([]StageRecord, 0)
 	defer func() { result.History = history }()
@@ -32,6 +37,12 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 
 	if result, done := contextResult(ctx); done {
 		return result
+	}
+	// A run without configured checks never executes or simulates a check
+	// command. The warning is observable before the first planner call so
+	// the user sees it before any executor runs.
+	if len(deps.Checks) == 0 {
+		fmt.Fprint(warnings, "checks: skipped\n")
 	}
 	plan, err := deps.Planner.Plan(ctx, PlanRequest{Task: req.Task, Workdir: req.Workdir})
 	planText := strings.TrimSpace(plan.Plan)
@@ -88,57 +99,69 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if result, done := contextResult(ctx); done {
 			return result
 		}
-		// The expected snapshot must still describe the working copy before
-		// the non-writing check stage starts.
-		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-			return failedWorkspace(err)
-		}
-		checks, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: comparison.Diff})
-		if err != nil {
-			return terminalError(err, "check failed")
-		}
-		checks = normalizeChecks(checks)
-		fixed := false
-		for i := range checks {
-			check := checks[i]
+		// Each configured command is a separate check executed under engine
+		// control: commands run in declaration order, the working copy must
+		// match the expected snapshot before and after every command, and no
+		// further command starts after the first failing one.
+		var passed []CheckResult
+		var failure *CheckResult
+		for _, spec := range deps.Checks {
+			if result, done := contextResult(ctx); done {
+				return result
+			}
+			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
+				return failedWorkspace(err)
+			}
+			check, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Check: spec})
+			if err != nil {
+				// A command that never ran is a technical failure, not a
+				// quality verdict: it stops the run without consuming the
+				// fix budget and without a review.
+				return terminalError(err, "check failed")
+			}
+			if check.Skipped {
+				// A configured command must produce a real result; the
+				// skipped status is reserved for runs without configured
+				// checks.
+				return Result{State: domain.Failed, Reason: "check failed"}
+			}
+			check = normalizeCheck(check)
+			check.Argv = append([]string(nil), spec.Argv...)
 			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check, Snapshot: expected.ID})
-			if check.ExitCode != 0 && !check.Skipped {
-				if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-					return failedWorkspace(err)
-				}
-				if !req.Policy.CanFix(fixes) {
-					return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
-				}
-				result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Check: &check}, &fixes, &history)
-				if terminal {
-					return result
-				}
-				fixed = true
+			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
+				return failedWorkspace(err)
+			}
+			if check.ExitCode != 0 {
+				failure = &check
 				break
 			}
+			passed = append(passed, check)
 		}
-		if fixed {
+		if failure != nil {
+			// The working copy was confirmed against the expected snapshot
+			// directly before the fix context is handed to the next writing
+			// attempt.
+			if !req.Policy.CanFix(fixes) {
+				return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
+			}
+			result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Check: failure}, &fixes, &history)
+			if terminal {
+				return result
+			}
+			// The next attempt restarts the checks from the first command.
 			continue
 		}
-		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-			return failedWorkspace(err)
-		}
 
-		// An empty result is an explicit skipped check pass. It may be reviewed,
-		// but domain policy will make the final state unverified.
-		reviewChecks := checks
-		if len(reviewChecks) == 0 {
+		// A run without configured checks is not an executed check pass: the
+		// reviewer receives one explicit skipped status and the domain policy
+		// turns an approval into an unverified result.
+		reviewChecks := passed
+		if len(deps.Checks) == 0 {
+			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
+				return failedWorkspace(err)
+			}
 			reviewChecks = []CheckResult{{Skipped: true}}
 			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
-		} else {
-			// Preserve an explicit skipped result for reviewers even when a
-			// checker chooses to return it as its only result.
-			for i := range reviewChecks {
-				if reviewChecks[i].Skipped {
-					reviewChecks = []CheckResult{{Skipped: true}}
-					break
-				}
-			}
 		}
 		if result, done := contextResult(ctx); done {
 			return result
@@ -180,7 +203,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				return failedWorkspace(errors.New("workspace changed before final result"))
 			}
 			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
-				Diff: comparison.Diff, Checks: checkDomains(checks), Review: review,
+				Diff: comparison.Diff, Checks: checkDomains(reviewChecks), Review: review,
 				HasReview: true, CurrentSnapshot: final.ID == expected.ID,
 			})
 			return Result{State: state, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review}
@@ -261,11 +284,9 @@ func stableStage(ctx context.Context, dir string, baseline Baseline, expected Sn
 
 const maxDiagnosticsBytes = 16 * 1024
 
-func normalizeChecks(checks []CheckResult) []CheckResult {
-	for i := range checks {
-		checks[i].Diagnostics = tail(checks[i].Diagnostics, maxDiagnosticsBytes)
-	}
-	return checks
+func normalizeCheck(check CheckResult) CheckResult {
+	check.Diagnostics = tail(check.Diagnostics, maxDiagnosticsBytes)
+	return check
 }
 
 func checkDomains(checks []CheckResult) []domain.Check {
@@ -318,8 +339,43 @@ func validate(req RunRequest, d Dependencies) error {
 	if !req.Policy.Valid() {
 		return fmt.Errorf("invalid fix limit")
 	}
-	if d.Planner == nil || d.Developer == nil || d.Reviewer == nil || d.Checker == nil || d.Workspace == nil {
+	if d.Planner == nil || d.Developer == nil || d.Reviewer == nil || d.Workspace == nil {
 		return errors.New("feature adapters are not configured")
+	}
+	// A checker is required only when check commands are configured: a run
+	// without checks performs no check commands at all. Specification
+	// defects are rejected before the first executor runs.
+	if len(d.Checks) > 0 {
+		if d.Checker == nil {
+			return errors.New("check commands are configured without a checker")
+		}
+		if err := validateCheckSpecs(d.Checks); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateCheckSpecs rejects malformed command specifications before any
+// executor runs: every configured check needs a program and a complete
+// argument vector.
+func validateCheckSpecs(checks []CheckSpec) error {
+	for i, spec := range checks {
+		label := spec.Name
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		if len(spec.Argv) == 0 {
+			return fmt.Errorf("invalid check command %s: argv is required", label)
+		}
+		if strings.TrimSpace(spec.Argv[0]) == "" {
+			return fmt.Errorf("invalid check command %s: program name is required", label)
+		}
+		for _, arg := range spec.Argv[1:] {
+			if arg == "" {
+				return fmt.Errorf("invalid check command %s: arguments must not be empty", label)
+			}
+		}
 	}
 	return nil
 }

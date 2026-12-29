@@ -31,3 +31,82 @@ func TestRunRejectsInvalidSyntaxBeforeDependencies(t *testing.T) {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 }
+
+type fnPlanner func(context.Context, engine.PlanRequest) (engine.PlanResult, error)
+
+func (f fnPlanner) Plan(ctx context.Context, r engine.PlanRequest) (engine.PlanResult, error) {
+	return f(ctx, r)
+}
+
+type fnDeveloper func(context.Context, engine.DeveloperRequest) (engine.DeveloperResult, error)
+
+func (f fnDeveloper) Develop(ctx context.Context, r engine.DeveloperRequest) (engine.DeveloperResult, error) {
+	return f(ctx, r)
+}
+
+type fnReviewer func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error)
+
+func (f fnReviewer) Review(ctx context.Context, r engine.ReviewRequest) (engine.ReviewResult, error) {
+	return f(ctx, r)
+}
+
+// fakeWorkspace is an in-memory working copy: the state only moves when a
+// development attempt writes it.
+type fakeWorkspace struct{ state string }
+
+func (w *fakeWorkspace) Baseline(context.Context, string) (engine.Baseline, error) {
+	return engine.Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
+}
+func (w *fakeWorkspace) Verify(context.Context, string, engine.Baseline) error { return nil }
+func (w *fakeWorkspace) Snapshot(_ context.Context, _ string, b engine.Baseline) (engine.Snapshot, error) {
+	if w.state == "" {
+		return engine.Snapshot{ID: b.Index}, nil
+	}
+	return engine.Snapshot{ID: b.Index + "-" + w.state}, nil
+}
+func (w *fakeWorkspace) Diff(_ context.Context, _ string, b engine.Baseline, s engine.Snapshot) (engine.Comparison, error) {
+	if s.ID == b.Index {
+		return engine.Comparison{}, nil
+	}
+	return engine.Comparison{Diff: "diff", ChangedPaths: []string{"feature.txt"}}, nil
+}
+
+// The CLI wires stderr as the engine warning sink, so the skipped-checks
+// warning is observable there before the first executor runs.
+func TestRunWarnsAboutSkippedChecksBeforePlanning(t *testing.T) {
+	var out, errOut bytes.Buffer
+	warningAtPlanner := ""
+	var reviewed engine.ReviewRequest
+	workspace := &fakeWorkspace{}
+	deps := engine.Dependencies{
+		Planner: fnPlanner(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			warningAtPlanner = errOut.String()
+			return engine.PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: fnDeveloper(func(context.Context, engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			workspace.state = "v1"
+			return engine.DeveloperResult{}, nil
+		}),
+		Reviewer: fnReviewer(func(_ context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			reviewed = req
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	}
+	code := Run(context.Background(), []string{"run", "feature", "task"}, t.TempDir(), &out, &errOut, deps)
+	if code != 3 {
+		t.Fatalf("code=%d out=%q errOut=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(warningAtPlanner, "checks: skipped") {
+		t.Fatalf("warning was not emitted before the planner call: %q", warningAtPlanner)
+	}
+	if strings.Count(errOut.String(), "checks: skipped") != 1 {
+		t.Fatalf("errOut=%q", errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: unverified") {
+		t.Fatalf("report=%q", out.String())
+	}
+	if len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped {
+		t.Fatalf("review checks=%+v", reviewed.Checks)
+	}
+}
