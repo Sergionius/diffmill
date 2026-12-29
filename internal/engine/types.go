@@ -27,6 +27,7 @@ type CheckRequest struct {
 type CheckResult struct {
 	ExitCode    int
 	Diagnostics string
+	Skipped     bool
 }
 type ReviewRequest struct {
 	Task, Plan, Workdir, Diff string

@@ -1,5 +1,7 @@
 package domain
 
+import "errors"
+
 type Verdict string
 
 const (
@@ -13,11 +15,23 @@ type Review struct {
 }
 
 func (r Review) Valid() bool {
-	if r.Verdict == Approve {
-		return len(r.Findings) == 0
+	return r.Validate() == nil
+}
+
+// Validate checks the semantic agreement between a verdict and its findings.
+// It intentionally operates on domain values, independent of any wire format.
+func (r Review) Validate() error {
+	switch r.Verdict {
+	case Approve:
+		if len(r.Findings) != 0 {
+			return errors.New("approve requires no findings")
+		}
+	case RequestChanges:
+		if len(r.Findings) == 0 {
+			return errors.New("request-changes requires findings")
+		}
+	default:
+		return errors.New("unknown verdict")
 	}
-	if r.Verdict == RequestChanges {
-		return len(r.Findings) > 0
-	}
-	return false
+	return nil
 }

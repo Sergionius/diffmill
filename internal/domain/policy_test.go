@@ -1,0 +1,51 @@
+package domain
+
+import "testing"
+
+func TestPolicyBudget(t *testing.T) {
+	tests := []struct {
+		name       string
+		policy     Policy
+		used       int
+		wantBudget int
+		canFix     bool
+	}{
+		{"default", Policy{}, 1, DefaultMaxFixes, true},
+		{"explicit zero", WithMaxFixes(0), 0, 0, false},
+		{"explicit one", WithMaxFixes(1), 0, 1, true},
+		{"used budget", WithMaxFixes(2), 2, 2, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.policy.Budget(); got != tt.wantBudget {
+				t.Fatalf("Budget()=%d, want %d", got, tt.wantBudget)
+			}
+			if got := tt.policy.CanFix(tt.used); got != tt.canFix {
+				t.Fatalf("CanFix()=%v, want %v", got, tt.canFix)
+			}
+		})
+	}
+}
+
+func TestEvaluateAcceptance(t *testing.T) {
+	validReview := Review{Verdict: Approve}
+	tests := []struct {
+		name  string
+		input AcceptanceInput
+		want  State
+	}{
+		{"accepted", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Accepted},
+		{"executor success does not override failed check", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
+		{"no checks is unverified", AcceptanceInput{Diff: "diff", HasChecks: false, HasReview: true, Review: validReview, CurrentSnapshot: true}, Unverified},
+		{"empty diff is rejected", AcceptanceInput{Diff: " ", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
+		{"invalid approve is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: Review{Verdict: Approve, Findings: []string{"finding"}}, CurrentSnapshot: true}, Rejected},
+		{"changed after check is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: false}, Rejected},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EvaluateAcceptance(tt.input); got != tt.want {
+				t.Fatalf("EvaluateAcceptance()=%s, want %s", got, tt.want)
+			}
+		})
+	}
+}
