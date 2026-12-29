@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"context"
+	"errors"
 	"io"
 
 	"github.com/Sergionius/diffmill/internal/domain"
@@ -77,7 +77,6 @@ type ReviewResult struct{ Raw string }
 type Baseline struct{ Head, Branch, Index string }
 type Snapshot struct{ ID string }
 type RunRequest struct {
-	Context       context.Context
 	Task, Workdir string
 	Policy        domain.Policy
 	// Warnings receives progress warnings while the run is still executing,
@@ -90,6 +89,10 @@ type StageRecord struct {
 	Attempt int
 	Check   *CheckResult
 	Review  *domain.Review
+	// Failed marks a stage that actually started and finished with an
+	// error, including a stage interrupted mid-call. Successful stages
+	// carry the recorded results without this marker.
+	Failed bool
 	// Snapshot is the expected snapshot identifier of the attempt the
 	// record belongs to. Check results and review verdicts are bound to
 	// this exact snapshot and are honored only while the working copy
@@ -104,3 +107,18 @@ type Result struct {
 	Review       *domain.Review
 	History      []StageRecord
 }
+
+// Safe terminal workspace conditions. Workspace implementations report
+// them by wrapping these sentinels (errors.Is), and the engine maps them to
+// safe report reasons instead of forwarding raw infrastructure error text
+// to the user report.
+var (
+	// ErrNoHead means the repository has no commit to baseline against.
+	ErrNoHead = errors.New("repository has no HEAD")
+	// ErrDirtyWorkspace means the working tree or index is not clean.
+	ErrDirtyWorkspace = errors.New("working tree and index must be clean")
+	// ErrBinaryChange means the attempt contains binary changes that the
+	// engine does not support; the wrapped message names the offending
+	// paths, which are reportable data like ChangedPaths.
+	ErrBinaryChange = errors.New("binary changes are not supported")
+)

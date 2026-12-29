@@ -66,3 +66,53 @@ func TestReportLabelsEachExecutedCheck(t *testing.T) {
 		t.Fatalf("report=%q", got)
 	}
 }
+
+// Terminal technical failures surface only through safe reasons: specific
+// phrases for recognized workspace conditions, a fixed fallback for
+// arbitrary infrastructure errors.
+func TestReportSafeReasonsForTerminalFailures(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"context canceled", "context canceled"},
+		{"timeout", "timeout"},
+		{"repository has no HEAD", "repository has no HEAD"},
+		{"working tree and index must be clean", "working tree and index must be clean"},
+		{"binary changes are not supported: payload.bin", "binary changes are not supported: payload.bin"},
+		{"snapshot failed", "snapshot failed"},
+		{"diff failed", "diff failed"},
+		{"fix failed", "fix failed"},
+		{"workspace changed unexpectedly", "workspace changed unexpectedly"},
+		{"workspace unavailable", "workspace unavailable"},
+		{"fatal: cannot read objects", "operation failed"},
+	} {
+		out := Report(engine.Result{State: domain.Failed, Reason: tc.reason})
+		if !strings.Contains(out, "reason: "+tc.want) {
+			t.Errorf("reason=%q report=%q, want reason: %s", tc.reason, out, tc.want)
+		}
+		if tc.reason != tc.want && strings.Contains(out, tc.reason) {
+			t.Errorf("raw infrastructure reason leaked: %q in %q", tc.reason, out)
+		}
+	}
+}
+
+// Stages that started and finished with an error are reported as failed.
+func TestReportMarksFailedStages(t *testing.T) {
+	result := engine.Result{
+		State:  domain.Failed,
+		Reason: "planning failed",
+		History: []engine.StageRecord{
+			{Stage: "plan", Attempt: 1, Failed: true},
+			{Stage: "check", Attempt: 1, Check: &engine.CheckResult{Skipped: true}, Failed: true},
+			{Stage: "review", Attempt: 1, Review: &domain.Review{Verdict: domain.Approve}, Failed: true},
+		},
+	}
+	out := Report(result)
+	for _, want := range []string{
+		"stage: plan attempt=1 failed",
+		"stage: check attempt=1 checks: skipped failed",
+		"stage: review attempt=1 verdict: approve failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("report %q misses %q", out, want)
+		}
+	}
+}

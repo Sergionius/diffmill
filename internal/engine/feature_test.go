@@ -65,7 +65,7 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 	ctx := context.WithValue(context.Background(), struct{}{}, "marker")
 	workspace := &memoryWorkspace{}
 	var got []DeveloperRequest
-	result := Run(ctx, RunRequest{Context: ctx, Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
+	result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
 		Planner: plannerStub(func(gotCtx context.Context, req PlanRequest) (PlanResult, error) {
 			if gotCtx.Value(struct{}{}) != "marker" {
 				t.Fatal("context was not passed to planner")
@@ -953,5 +953,499 @@ func TestRunRefusesApprovalWhenSnapshotChangedBeforeResult(t *testing.T) {
 	}
 	if reviewRecord == nil || reviewRecord.Snapshot != "tree-v1" {
 		t.Fatalf("review record=%+v", reviewRecord)
+	}
+}
+
+// actorOutcome models a dependency whose call overlaps a cancellation:
+// either the context is canceled and the dependency still returns success,
+// or the dependency translates the cancellation itself and returns an error
+// wrapping the context error.
+func actorOutcome(cancel context.CancelFunc, wrap bool, ctxErr error) error {
+	if wrap {
+		return fmt.Errorf("dependency broken: %w", ctxErr)
+	}
+	cancel()
+	return nil
+}
+
+// Cancellation is recognized inside dependency calls, not only before the
+// run starts: every stage must stop the run as interrupted (or timeout for
+// a deadline) without launching any later stage, and an approval delivered
+// during cancellation is never used.
+func TestRunCancellationInsideDependencyCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		checks bool
+		actor  string
+		wrap   bool
+		ctxErr error
+		want   domain.State
+		reason string
+		calls  []string
+	}{
+		{name: "planner canceled mid-call", actor: "plan", want: domain.Interrupted, reason: "context canceled", calls: []string{"plan"}},
+		{name: "planner wraps cancellation", actor: "plan", wrap: true, ctxErr: context.Canceled, want: domain.Interrupted, reason: "context canceled", calls: []string{"plan"}},
+		{name: "developer canceled mid-call", actor: "develop", want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop"}},
+		{name: "developer wraps cancellation", actor: "develop", wrap: true, ctxErr: context.Canceled, want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop"}},
+		{name: "checker canceled mid-call", checks: true, actor: "check", want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop", "check"}},
+		{name: "checker wraps cancellation", checks: true, actor: "check", wrap: true, ctxErr: context.Canceled, want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop", "check"}},
+		{name: "reviewer cancels and approves", checks: true, actor: "review", want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop", "check", "review"}},
+		{name: "reviewer wraps cancellation with approve", checks: true, actor: "review", wrap: true, ctxErr: context.Canceled, want: domain.Interrupted, reason: "context canceled", calls: []string{"plan", "develop", "check", "review"}},
+		{name: "planner wraps deadline", actor: "plan", wrap: true, ctxErr: context.DeadlineExceeded, want: domain.Failed, reason: "timeout", calls: []string{"plan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var record []string
+			workspace := &memoryWorkspace{}
+			deps := Dependencies{Workspace: workspace}
+			deps.Planner = plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+				record = append(record, "plan")
+				return PlanResult{Plan: "plan"}, nil
+			})
+			deps.Developer = developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+				record = append(record, "develop")
+				workspace.write("v1")
+				return DeveloperResult{}, nil
+			})
+			deps.Checker = checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+				record = append(record, "check")
+				return CheckResult{ExitCode: 0}, nil
+			})
+			deps.Reviewer = reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+				record = append(record, "review")
+				return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+			})
+			switch tc.actor {
+			case "plan":
+				deps.Planner = plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+					record = append(record, "plan")
+					return PlanResult{Plan: "plan"}, actorOutcome(cancel, tc.wrap, tc.ctxErr)
+				})
+			case "develop":
+				deps.Developer = developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+					record = append(record, "develop")
+					return DeveloperResult{}, actorOutcome(cancel, tc.wrap, tc.ctxErr)
+				})
+			case "check":
+				deps.Checker = checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+					record = append(record, "check")
+					return CheckResult{ExitCode: 0}, actorOutcome(cancel, tc.wrap, tc.ctxErr)
+				})
+			case "review":
+				deps.Reviewer = reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+					record = append(record, "review")
+					return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, actorOutcome(cancel, tc.wrap, tc.ctxErr)
+				})
+			}
+			if tc.checks {
+				deps.Checks = []CheckSpec{{Name: "test", Argv: []string{"test"}}}
+			}
+			result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+			if result.State != tc.want || result.Reason != tc.reason {
+				t.Fatalf("result=%+v, want %s/%s", result, tc.want, tc.reason)
+			}
+			if !reflect.DeepEqual(record, tc.calls) {
+				t.Fatalf("calls=%v, want %v: a later stage ran after the terminal outcome", record, tc.calls)
+			}
+			if tc.actor == "review" && result.Review != nil {
+				t.Fatalf("approval used after cancellation: %+v", result.Review)
+			}
+			if tc.actor == "review" {
+				failed := false
+				for _, rec := range result.History {
+					if rec.Stage == "review" && rec.Failed {
+						failed = true
+					}
+				}
+				if !failed {
+					t.Fatalf("no failed review record in history: %+v", result.History)
+				}
+			}
+		})
+	}
+}
+
+// A deadline that expires while a dependency call is in flight must end the
+// run as failed with the timeout reason even when the dependency reports a
+// formally successful result afterwards.
+func TestRunDeadlineExpiryInsideSuccessfulDependencyCall(t *testing.T) {
+	deadline := time.Now().Add(-time.Second)
+	ctx, stop := context.WithDeadline(context.Background(), deadline)
+	defer stop()
+	result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Workspace: &memoryWorkspace{},
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			return PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			return DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	})
+	if result.State != domain.Failed || result.Reason != "timeout" {
+		t.Fatalf("result=%+v, want failed/timeout", result)
+	}
+}
+
+// gatedWorkspace wraps memoryWorkspace and cancels the context or injects a
+// wrapped context error inside Workspace calls, so cancellation inside Git
+// operations can be observed instead of only before Run.
+type gatedWorkspace struct {
+	*memoryWorkspace
+	log      []string
+	counts   map[string]int
+	cancelOn map[string]int
+	cancel   context.CancelFunc
+	fail     map[string]error
+	reviews  int
+}
+
+func newGatedWorkspace() *gatedWorkspace {
+	return &gatedWorkspace{
+		memoryWorkspace: &memoryWorkspace{},
+		counts:          map[string]int{},
+		cancelOn:        map[string]int{},
+		fail:            map[string]error{},
+	}
+}
+
+func (w *gatedWorkspace) Verify(ctx context.Context, dir string, b Baseline) error {
+	w.counts["verify"]++
+	w.log = append(w.log, "verify")
+	if w.cancelOn["verify"] == w.counts["verify"] {
+		w.cancel()
+	}
+	if err := w.fail["verify"]; err != nil {
+		return err
+	}
+	return w.memoryWorkspace.Verify(ctx, dir, b)
+}
+
+func (w *gatedWorkspace) Snapshot(ctx context.Context, dir string, b Baseline) (Snapshot, error) {
+	w.counts["snapshot"]++
+	w.log = append(w.log, "snapshot")
+	if w.cancelOn["snapshot"] == w.counts["snapshot"] {
+		w.cancel()
+	}
+	if err := w.fail["snapshot"]; err != nil {
+		return Snapshot{}, err
+	}
+	return w.memoryWorkspace.Snapshot(ctx, dir, b)
+}
+
+func (w *gatedWorkspace) Diff(ctx context.Context, dir string, b Baseline, s Snapshot) (Comparison, error) {
+	w.log = append(w.log, "diff")
+	if err := w.fail["diff"]; err != nil {
+		return Comparison{}, err
+	}
+	return w.memoryWorkspace.Diff(ctx, dir, b, s)
+}
+
+// Without configured checks the snapshot sequence is: two stability probes
+// before and after planning, the expected capture of the attempt, and the
+// final-gate capture after an approval. Verify sequence: the same probes,
+// the verification after implement and after review.
+func TestRunCancellationDuringWorkspaceCalls(t *testing.T) {
+	setup := func() (context.Context, context.CancelFunc, *gatedWorkspace) {
+		ctx, cancel := context.WithCancel(context.Background())
+		w := newGatedWorkspace()
+		w.cancel = cancel
+		return ctx, cancel, w
+	}
+	t.Run("cancel during expected snapshot capture", func(t *testing.T) {
+		ctx, cancel, w := setup()
+		defer cancel()
+		w.cancelOn["snapshot"] = 3
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if result.State != domain.Interrupted || result.Reason != "context canceled" {
+			t.Fatalf("result=%+v", result)
+		}
+		if len(w.log) == 0 || w.log[len(w.log)-1] != "snapshot" {
+			t.Fatalf("workspace calls=%v: work continued after cancellation", w.log)
+		}
+	})
+	t.Run("cancel during workspace stability verification", func(t *testing.T) {
+		ctx, cancel, w := setup()
+		defer cancel()
+		w.cancelOn["verify"] = 3
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if result.State != domain.Interrupted || result.Reason != "context canceled" {
+			t.Fatalf("result=%+v", result)
+		}
+		if len(w.log) == 0 || w.log[len(w.log)-1] != "verify" {
+			t.Fatalf("workspace calls=%v: work continued after cancellation", w.log)
+		}
+	})
+	t.Run("cancel during final gate after approve", func(t *testing.T) {
+		ctx, cancel, w := setup()
+		defer cancel()
+		// Snapshot sequence without checks: two stability probes, the
+		// expected capture, stability before review, stability after
+		// review, and the final-gate capture.
+		w.cancelOn["snapshot"] = 6
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if w.reviews != 1 {
+			t.Fatalf("reviews=%d", w.reviews)
+		}
+		// The approval and every passed verification do not produce an
+		// accepted result once the context has been canceled.
+		if result.State != domain.Interrupted || result.Review != nil {
+			t.Fatalf("result=%+v review=%+v", result, result.Review)
+		}
+	})
+	t.Run("snapshot returns wrapped cancellation", func(t *testing.T) {
+		ctx, _, w := setup()
+		w.fail["snapshot"] = fmt.Errorf("git killed: %w", context.Canceled)
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if result.State != domain.Interrupted || result.Reason != "context canceled" {
+			t.Fatalf("result=%+v", result)
+		}
+	})
+	t.Run("diff returns wrapped cancellation", func(t *testing.T) {
+		ctx, _, w := setup()
+		w.fail["diff"] = fmt.Errorf("git killed: %w", context.Canceled)
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if result.State != domain.Interrupted || result.Reason != "context canceled" {
+			t.Fatalf("result=%+v", result)
+		}
+	})
+	t.Run("verify returns wrapped deadline", func(t *testing.T) {
+		ctx, _, w := setup()
+		w.fail["verify"] = fmt.Errorf("git killed: %w", context.DeadlineExceeded)
+		result := Run(ctx, RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, depsDeps(w))
+		if result.State != domain.Failed || result.Reason != "timeout" {
+			t.Fatalf("result=%+v", result)
+		}
+	})
+}
+
+// depsDeps rebuilds the dependency set used by the workspace-cancellation
+// subtests. The reviewer call is counted on the workspace so subtests can
+// assert that no review ran after a terminal outcome.
+func depsDeps(w Workspace) Dependencies {
+	return Dependencies{
+		Workspace: w,
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			return PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			if mw, ok := w.(*gatedWorkspace); ok {
+				mw.write("v1")
+			}
+			return DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			if mw, ok := w.(*gatedWorkspace); ok {
+				mw.reviews++
+			}
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+}
+
+// failingWorkspace injects errors into individual Workspace operations.
+// snapshotFrom delays the snapshot failure until the expected attempt
+// capture, so earlier stability probes still succeed.
+type failingWorkspace struct {
+	*memoryWorkspace
+	baseline     error
+	snapshot     error
+	snapshotFrom int
+	snapshots    int
+	diff         error
+}
+
+func (w *failingWorkspace) Baseline(context.Context, string) (Baseline, error) {
+	if w.baseline != nil {
+		return Baseline{}, w.baseline
+	}
+	return w.memoryWorkspace.Baseline(context.Background(), "")
+}
+
+func (w *failingWorkspace) Snapshot(ctx context.Context, dir string, b Baseline) (Snapshot, error) {
+	w.snapshots++
+	if w.snapshot != nil && w.snapshots >= w.snapshotFrom {
+		return Snapshot{}, w.snapshot
+	}
+	return w.memoryWorkspace.Snapshot(ctx, dir, b)
+}
+
+func (w *failingWorkspace) Diff(ctx context.Context, dir string, b Baseline, s Snapshot) (Comparison, error) {
+	if w.diff != nil {
+		return Comparison{}, w.diff
+	}
+	return w.memoryWorkspace.Diff(ctx, dir, b, s)
+}
+
+// Every dependency failure maps to a safe report reason: recognized
+// workspace conditions get their specific phrase, everything else collapses
+// to the stage fallback, and raw infrastructure error text never surfaces.
+func TestRunSafeReasonsForDependencyFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		dep     string
+		err     error
+		develop func(*int) error
+		want    string
+		noRaw   string
+	}{
+		{name: "missing HEAD", dep: "baseline", err: fmt.Errorf("%w", ErrNoHead), want: "repository has no HEAD"},
+		{name: "dirty repository", dep: "baseline", err: fmt.Errorf("%w", ErrDirtyWorkspace), want: "working tree and index must be clean"},
+		{name: "snapshot error", dep: "snapshot", err: errors.New("cannot write snapshot tree: fatal: not a tree object"), want: "snapshot failed", noRaw: "fatal"},
+		{name: "unsupported binary change", dep: "diff", err: fmt.Errorf("%w: payload.bin", ErrBinaryChange), want: "binary changes are not supported: payload.bin"},
+		{name: "planning failure", dep: "plan", err: errors.New("provider socket closed"), want: "planning failed", noRaw: "socket"},
+		{name: "implementation failure", dep: "develop", err: errors.New("agent crashed"), want: "implementation failed", noRaw: "crashed"},
+		{name: "check failure", dep: "check", err: errors.New("cannot spawn"), want: "check failed", noRaw: "spawn"},
+		{name: "review failure", dep: "review", err: errors.New("connection reset"), want: "review failed", noRaw: "reset"},
+		{name: "fix failure", dep: "fix", err: errors.New("agent crashed again"), want: "fix failed", noRaw: "crashed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			workspace := &failingWorkspace{memoryWorkspace: &memoryWorkspace{}, snapshotFrom: 3}
+			switch tc.dep {
+			case "baseline":
+				workspace.baseline = tc.err
+			case "snapshot":
+				workspace.snapshot = tc.err
+			case "diff":
+				workspace.diff = tc.err
+			}
+			deps := Dependencies{
+				Workspace: workspace,
+				Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+					calls = append(calls, "plan")
+					if tc.dep == "plan" {
+						return PlanResult{}, tc.err
+					}
+					return PlanResult{Plan: "plan"}, nil
+				}),
+				Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+					calls = append(calls, string(req.Phase))
+					if tc.dep == "develop" && req.Phase == Implement {
+						return DeveloperResult{}, tc.err
+					}
+					if tc.dep == "fix" && req.Phase == Fix {
+						return DeveloperResult{}, tc.err
+					}
+					workspace.write("v1")
+					return DeveloperResult{}, nil
+				}),
+				Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+					calls = append(calls, "check")
+					if tc.dep == "check" {
+						return CheckResult{}, tc.err
+					}
+					return CheckResult{ExitCode: 0}, nil
+				}),
+				Checks: []CheckSpec{{Name: "test", Argv: []string{"test"}}},
+				Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+					calls = append(calls, "review")
+					if tc.dep == "review" {
+						return ReviewResult{}, tc.err
+					}
+					if tc.dep == "fix" {
+						return ReviewResult{Raw: `{"verdict":"request-changes","findings":["fix it"]}`}, nil
+					}
+					return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+				}),
+			}
+			result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+			if result.State != domain.Failed || result.Reason != tc.want {
+				t.Fatalf("result=%+v, want failed/%s (calls=%v)", result, tc.want, calls)
+			}
+			if tc.noRaw != "" && strings.Contains(result.Reason, tc.noRaw) {
+				t.Fatalf("raw infrastructure text leaked into reason: %q", result.Reason)
+			}
+			if tc.dep == "baseline" && len(calls) != 0 {
+				t.Fatalf("planner ran after baseline failure: %v", calls)
+			}
+			if tc.dep == "fix" {
+				found := false
+				for _, rec := range result.History {
+					if rec.Stage == "fix" && rec.Failed && rec.Attempt == 1 {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("no failed fix record: %+v", result.History)
+				}
+			}
+		})
+	}
+}
+
+// Every stage that started and finished with an error stays in the run
+// history, marked as failed, together with the safe stop reason.
+func TestRunRecordsFailedStagesInHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dep        string
+		emptyPlan  bool
+		wantStage  string
+		wantReason string
+	}{
+		{name: "planning error", dep: "plan", wantStage: "plan", wantReason: "planning failed"},
+		{name: "empty plan", emptyPlan: true, wantStage: "plan", wantReason: "planning failed"},
+		{name: "implementation error", dep: "develop", wantStage: "implement", wantReason: "implementation failed"},
+		{name: "check error", dep: "check", wantStage: "check", wantReason: "check failed"},
+		{name: "review error", dep: "review", wantStage: "review", wantReason: "review failed"},
+		{name: "fix error", dep: "fix", wantStage: "fix", wantReason: "fix failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			developCalls := 0
+			workspace := &memoryWorkspace{}
+			deps := Dependencies{
+				Workspace: workspace,
+				Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+					if tc.dep == "plan" {
+						return PlanResult{}, errors.New("boom")
+					}
+					if tc.emptyPlan {
+						return PlanResult{Plan: "  \n\t"}, nil
+					}
+					return PlanResult{Plan: "plan"}, nil
+				}),
+				Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+					developCalls++
+					if (tc.dep == "develop" && developCalls == 1) || (tc.dep == "fix" && developCalls == 2) {
+						return DeveloperResult{}, errors.New("boom")
+					}
+					workspace.write(fmt.Sprintf("v%d", developCalls))
+					return DeveloperResult{}, nil
+				}),
+				Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+					if tc.dep == "check" {
+						return CheckResult{}, errors.New("boom")
+					}
+					return CheckResult{ExitCode: 0}, nil
+				}),
+				Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+					if tc.dep == "review" {
+						return ReviewResult{}, errors.New("boom")
+					}
+					return ReviewResult{Raw: `{"verdict":"request-changes","findings":["fix it"]}`}, nil
+				}),
+				Checks: []CheckSpec{{Name: "test", Argv: []string{"test"}}},
+			}
+			result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+			if result.State != domain.Failed || result.Reason != tc.wantReason {
+				t.Fatalf("result=%+v, want failed/%s", result, tc.wantReason)
+			}
+			if strings.Contains(result.Reason, "boom") {
+				t.Fatalf("raw error text leaked: %q", result.Reason)
+			}
+			var record *StageRecord
+			for i := range result.History {
+				if result.History[i].Stage == tc.wantStage {
+					record = &result.History[i]
+				}
+			}
+			if record == nil || !record.Failed {
+				t.Fatalf("history=%+v: no failed %s record", result.History, tc.wantStage)
+			}
+		})
 	}
 }

@@ -34,8 +34,16 @@ func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, err
 		return engine.Baseline{}, err
 	}
 	head, _, err := command(ctx, root, nil, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil || strings.TrimSpace(head) == "" {
-		return engine.Baseline{}, fmt.Errorf("repository has no HEAD")
+	if err != nil {
+		// command translates cancellation into the context error; a genuine
+		// rev-parse failure means there is no commit to baseline against.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return engine.Baseline{}, err
+		}
+		return engine.Baseline{}, fmt.Errorf("%w", engine.ErrNoHead)
+	}
+	if strings.TrimSpace(head) == "" {
+		return engine.Baseline{}, fmt.Errorf("%w", engine.ErrNoHead)
 	}
 	branch, err := currentBranch(ctx, root)
 	if err != nil {
@@ -49,7 +57,7 @@ func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, err
 		return engine.Baseline{}, fmt.Errorf("cannot inspect working tree: %w", withGitOutput(err, stderr))
 	}
 	if strings.TrimSpace(status) != "" {
-		return engine.Baseline{}, fmt.Errorf("working tree and index must be clean")
+		return engine.Baseline{}, fmt.Errorf("%w", engine.ErrDirtyWorkspace)
 	}
 	index, stderr, err := command(ctx, root, nil, "write-tree")
 	if err != nil {
@@ -64,7 +72,12 @@ func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baselin
 		return err
 	}
 	head, _, err := command(ctx, root, nil, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil || strings.TrimSpace(head) != baseline.Head {
+	if err != nil {
+		// A context or technical error must not be reported as a workspace
+		// change; the engine classifies it from the returned error.
+		return err
+	}
+	if strings.TrimSpace(head) != baseline.Head {
 		return fmt.Errorf("HEAD changed during run")
 	}
 	branch, err := currentBranch(ctx, root)
@@ -75,7 +88,10 @@ func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baselin
 		return fmt.Errorf("current branch changed during run")
 	}
 	index, _, err := command(ctx, root, nil, "write-tree")
-	if err != nil || strings.TrimSpace(index) != baseline.Index {
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(index) != baseline.Index {
 		return fmt.Errorf("Git index changed during run")
 	}
 	if err := operationInProgress(ctx, root); err != nil {
@@ -159,6 +175,15 @@ func command(ctx context.Context, dir string, env []string, args ...string) (str
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	err := c.Run()
+	if err != nil {
+		// A canceled context kills the child process, so the wait error is a
+		// process error ("signal: killed") rather than a wrapped
+		// context.Canceled. Translate it so callers classify cancellation
+		// uniformly through the context error.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return stdout.String(), stderr.String(), ctxErr
+		}
+	}
 	return stdout.String(), stderr.String(), err
 }
 

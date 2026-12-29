@@ -36,6 +36,9 @@ func Report(r engine.Result) string {
 		if stage.Review != nil {
 			fmt.Fprintf(&b, " verdict: %s", stage.Review.Verdict)
 		}
+		if stage.Failed {
+			b.WriteString(" failed")
+		}
 		b.WriteByte('\n')
 	}
 	if r.Review != nil {
@@ -70,7 +73,19 @@ func safeReason(reason string) string {
 		return reason
 	case reason == "review failed":
 		return reason
+	case reason == "fix failed":
+		return reason
 	case reason == "invalid review":
+		return reason
+	case reason == "snapshot failed":
+		return reason
+	case reason == "diff failed":
+		return reason
+	case reason == "repository has no HEAD":
+		return reason
+	case reason == "working tree and index must be clean":
+		return reason
+	case strings.HasPrefix(reason, "binary changes are not supported"):
 		return reason
 	case reason == "feature adapters are not configured":
 		return reason
@@ -83,6 +98,8 @@ func safeReason(reason string) string {
 	case strings.HasPrefix(reason, "workspace unavailable"):
 		return "workspace unavailable"
 	default:
+		// Arbitrary infrastructure error text is never shown: the reason
+		// collapses to a fixed safe phrase.
 		return "operation failed"
 	}
 }

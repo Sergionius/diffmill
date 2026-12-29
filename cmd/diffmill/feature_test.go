@@ -400,7 +400,7 @@ func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "reason: workspace unavailable") {
+	if !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "reason: working tree and index must be clean") {
 		t.Fatalf("report=%q", out.String())
 	}
 	if len(actors.calls) != 0 {
@@ -479,4 +479,57 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A cancellation during the implement attempt ends the run as interrupted
+// with exit 130, keeps the partially written file, never rolls the working
+// copy back, and leaves HEAD and the real index untouched.
+func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
+	dir := newFeatureRepository(t)
+	headBefore := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD")))
+	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reviewCalls := 0
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.PlanResult{Plan: "Записать приветствие"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			// The agent writes part of the work, then its context is
+			// canceled before the attempt reports completion.
+			if err := os.WriteFile(filepath.Join(req.Workdir, "greeting.txt"), []byte("half"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			cancel()
+			return engine.DeveloperResult{}, nil
+		}),
+		Reviewer: reviewerFunc(func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error) {
+			reviewCalls++
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(ctx, []string{"run", "feature", "Записать приветствие"}, dir, &out, &errOut, deps)
+	if code != 130 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: interrupted") || !strings.Contains(out.String(), "reason: context canceled") {
+		t.Fatalf("report=%q", out.String())
+	}
+	// The partial write is preserved, not rolled back.
+	if got := string(mustRead(t, filepath.Join(dir, "greeting.txt"))); got != "half" {
+		t.Fatalf("partial write lost: %q", got)
+	}
+	if head := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD"))); head != headBefore {
+		t.Fatalf("HEAD changed: %q -> %q", headBefore, head)
+	}
+	if index := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree"))); index != indexBefore {
+		t.Fatalf("real index changed: %q -> %q", indexBefore, index)
+	}
+	// No later stage runs after the terminal outcome.
+	if reviewCalls != 0 {
+		t.Fatalf("review ran after cancellation: %d", reviewCalls)
+	}
 }
