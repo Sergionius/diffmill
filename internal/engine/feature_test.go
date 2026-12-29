@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,37 +11,23 @@ import (
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
-type memoryWorkspace struct{ snapshots int }
+// memoryWorkspace models a working copy whose content only changes when a
+// development attempt writes it. The initial state matches the baseline so
+// pre-plan stability checks pass until the first write. Snapshot identifiers
+// derive from the current content state, never from call counts.
+type memoryWorkspace struct{ state string }
 
-type stableWorkspace struct{}
-
-func (stableWorkspace) Baseline(context.Context, string) (Baseline, error) {
-	return Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
-}
-func (stableWorkspace) Verify(context.Context, string, Baseline) error { return nil }
-func (stableWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot, error) {
-	return Snapshot{ID: "tree"}, nil
-}
-func (stableWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Comparison, error) {
-	return Comparison{Diff: "diff from baseline"}, nil
-}
+func (w *memoryWorkspace) write(state string) { w.state = state }
 
 func (w *memoryWorkspace) Baseline(context.Context, string) (Baseline, error) {
 	return Baseline{Head: "head", Branch: "main", Index: "tree"}, nil
 }
 func (w *memoryWorkspace) Verify(context.Context, string, Baseline) error { return nil }
 func (w *memoryWorkspace) Snapshot(context.Context, string, Baseline) (Snapshot, error) {
-	w.snapshots++
-	switch {
-	case w.snapshots <= 2:
+	if w.state == "" {
 		return Snapshot{ID: "tree"}, nil
-	case w.snapshots <= 5:
-		return Snapshot{ID: "snapshot-1"}, nil
-	case w.snapshots <= 9:
-		return Snapshot{ID: "snapshot-2"}, nil
-	default:
-		return Snapshot{ID: "snapshot-3"}, nil
 	}
+	return Snapshot{ID: "tree-" + w.state}, nil
 }
 func (w *memoryWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Comparison, error) {
 	return Comparison{Diff: "diff from baseline"}, nil
@@ -82,6 +69,7 @@ func (f batchCheckerStub) Check(ctx context.Context, req CheckRequest) ([]CheckR
 
 func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 	ctx := context.WithValue(context.Background(), struct{}{}, "marker")
+	workspace := &memoryWorkspace{}
 	var got []DeveloperRequest
 	result := Run(ctx, RunRequest{Context: ctx, Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
 		Planner: plannerStub(func(gotCtx context.Context, req PlanRequest) (PlanResult, error) {
@@ -94,6 +82,7 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 			if gotCtx.Value(struct{}{}) != "marker" {
 				t.Fatal("context was not passed to developer")
 			}
+			workspace.write(fmt.Sprintf("v%d", len(got)+1))
 			got = append(got, req)
 			return DeveloperResult{}, nil
 		}),
@@ -103,7 +92,7 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Rejected || len(got) != 2 {
 		t.Fatalf("result=%+v development calls=%d", result, len(got))
@@ -114,12 +103,14 @@ func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 }
 
 func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	var development []DeveloperRequest
 	checkCalls := 0
 	long := strings.Repeat("x", maxDiagnosticsBytes+10)
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(2)}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(_ context.Context, req DeveloperRequest) (DeveloperResult, error) {
+			workspace.write(fmt.Sprintf("v%d", len(development)+1))
 			development = append(development, req)
 			return DeveloperResult{}, nil
 		}),
@@ -133,7 +124,7 @@ func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["new finding"]}`}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Rejected || len(development) != 3 {
 		t.Fatalf("result=%+v development=%d", result, len(development))
@@ -154,18 +145,20 @@ func TestRunPassesBoundedCheckContextWithoutStaleReviewFindings(t *testing.T) {
 }
 
 func TestRunStopsOnInvalidReviewWithoutFix(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	developerCalls := 0
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			developerCalls++
+			workspace.write("v1")
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":["unexpected"]}`}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Failed || developerCalls != 1 {
 		t.Fatalf("result=%+v calls=%d", result, developerCalls)
@@ -204,11 +197,13 @@ func TestRunValidatesBeforeCallingAnyExecutor(t *testing.T) {
 }
 
 func TestRunZeroLimitDoesNotFix(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	developers := 0
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			developers++
+			workspace.write("v1")
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
@@ -218,7 +213,7 @@ func TestRunZeroLimitDoesNotFix(t *testing.T) {
 			t.Fatal("review called")
 			return ReviewResult{}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Rejected || developers != 1 {
 		t.Fatalf("result=%+v developers=%d", result, developers)
@@ -226,11 +221,13 @@ func TestRunZeroLimitDoesNotFix(t *testing.T) {
 }
 
 func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	developers := 0
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			developers++
+			workspace.write("v1")
 			return DeveloperResult{}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
@@ -240,7 +237,7 @@ func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
 			t.Fatal("review called")
 			return ReviewResult{}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Failed || developers != 1 {
 		t.Fatalf("result=%+v developers=%d", result, developers)
@@ -248,16 +245,20 @@ func TestRunTechnicalCheckErrorDoesNotConsumeFix(t *testing.T) {
 }
 
 func TestRunAllowsSkippedChecksButReturnsUnverified(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	var reviewed ReviewRequest
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
-		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
-		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
-		Checker:   batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) { return nil, nil }),
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Checker: batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) { return nil, nil }),
 		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
 			reviewed = req
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
-		Workspace: stableWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Unverified || len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped {
 		t.Fatalf("result=%+v review=%+v", result, reviewed)
@@ -265,12 +266,14 @@ func TestRunAllowsSkippedChecksButReturnsUnverified(t *testing.T) {
 }
 
 func TestRunChecksAllCommandsAndStopsReviewAfterFailure(t *testing.T) {
+	workspace := &memoryWorkspace{}
 	checks := 0
 	developers := 0
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(1)}, Dependencies{
 		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
 			developers++
+			workspace.write(fmt.Sprintf("v%d", developers))
 			return DeveloperResult{}, nil
 		}),
 		Checker: batchCheckerStub(func(context.Context, CheckRequest) ([]CheckResult, error) {
@@ -281,13 +284,17 @@ func TestRunChecksAllCommandsAndStopsReviewAfterFailure(t *testing.T) {
 			t.Fatal("review called")
 			return ReviewResult{}, nil
 		}),
-		Workspace: &memoryWorkspace{},
+		Workspace: workspace,
 	})
 	if result.State != domain.Rejected || checks != 2 || developers != 2 {
 		t.Fatalf("result=%+v checks=%d developers=%d", result, checks, developers)
 	}
 	if len(result.History) < 3 || result.History[2].Check.Stdout != "out" || result.History[3].Check.Stderr != "err" {
 		t.Fatalf("check history=%+v", result.History)
+	}
+	// Check results are linked to the expected snapshot of their attempt.
+	if result.History[2].Snapshot != "tree-v1" || result.History[4].Stage != "fix" || result.History[5].Snapshot != "tree-v2" {
+		t.Fatalf("snapshot linkage=%+v", result.History)
 	}
 }
 
@@ -300,7 +307,7 @@ func TestRunCancellationAndTimeoutAreTerminal(t *testing.T) {
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
 		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{}, nil }),
 		Reviewer:  reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) { return ReviewResult{}, nil }),
-		Workspace: stableWorkspace{},
+		Workspace: &memoryWorkspace{},
 	})
 	if result.State != domain.Interrupted || called {
 		t.Fatalf("cancelled result=%+v plannerCalled=%v", result, called)
@@ -312,7 +319,7 @@ func TestRunCancellationAndTimeoutAreTerminal(t *testing.T) {
 		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
 		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{}, nil }),
 		Reviewer:  reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) { return ReviewResult{}, nil }),
-		Workspace: stableWorkspace{},
+		Workspace: &memoryWorkspace{},
 	})
 	if result.State != domain.Failed {
 		t.Fatalf("deadline result=%+v", result)
@@ -416,5 +423,107 @@ func TestRunRejectsAttemptWithoutChanges(t *testing.T) {
 	})
 	if result.State != domain.Rejected || result.Reason != "no changes" || reviewerCalled {
 		t.Fatalf("result=%+v reviewerCalled=%v", result, reviewerCalled)
+	}
+}
+
+// substitutedWorkspace replaces the working copy content between fixing the
+// attempt snapshot and starting the check stage.
+type substitutedWorkspace struct{ statefulWorkspace }
+
+func (w *substitutedWorkspace) Diff(ctx context.Context, dir string, b Baseline, s Snapshot) (Comparison, error) {
+	w.content = "tampered"
+	return w.statefulWorkspace.Diff(ctx, dir, b, s)
+}
+
+func TestRunDetectsWorkspaceSubstitutionBetweenSnapshotAndCheck(t *testing.T) {
+	workspace := &substitutedWorkspace{statefulWorkspace{content: "clean"}}
+	checkerCalled := false
+	reviewerCalled := false
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			checkerCalled = true
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	// The substitution is a technical integrity violation: failed, and no
+	// check, review or acceptance may happen on top of it.
+	if result.State != domain.Failed || checkerCalled || reviewerCalled {
+		t.Fatalf("result=%+v checker=%v reviewer=%v", result, checkerCalled, reviewerCalled)
+	}
+	if !strings.HasPrefix(result.Reason, "workspace changed") {
+		t.Fatalf("reason=%q", result.Reason)
+	}
+}
+
+func TestRunDetectsChangeDuringCheck(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	reviewerCalled := false
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			workspace.content = "mutated" // the file changes while the check runs
+			return CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviewerCalled = true
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || reviewerCalled {
+		t.Fatalf("result=%+v reviewer=%v", result, reviewerCalled)
+	}
+	if !strings.HasPrefix(result.Reason, "workspace changed") {
+		t.Fatalf("reason=%q", result.Reason)
+	}
+}
+
+func TestRunRefusesApprovalWhenSnapshotChangedBeforeResult(t *testing.T) {
+	workspace := &statefulWorkspace{content: "clean"}
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.content = "v1"
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			// The reviewer changes the working copy and still approves.
+			workspace.content = "approved-state-gone"
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	})
+	// The approval must never turn into accepted or unverified.
+	if result.State != domain.Failed || result.Review != nil {
+		t.Fatalf("result=%+v", result)
+	}
+	if !strings.HasPrefix(result.Reason, "workspace changed") {
+		t.Fatalf("reason=%q", result.Reason)
+	}
+	// The recorded review stays linked to the expected snapshot of its
+	// attempt, against which the approval was invalidated.
+	var reviewRecord *StageRecord
+	for i := range result.History {
+		if result.History[i].Stage == "review" {
+			reviewRecord = &result.History[i]
+		}
+	}
+	if reviewRecord == nil || reviewRecord.Snapshot != "tree-v1" {
+		t.Fatalf("review record=%+v", reviewRecord)
 	}
 }

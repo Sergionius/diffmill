@@ -26,6 +26,7 @@ func (p Policy) CanFix(used int) bool { return used < p.Budget() }
 
 type Check struct {
 	ExitCode int
+	Skipped  bool
 }
 
 type AcceptanceInput struct {
@@ -34,22 +35,22 @@ type AcceptanceInput struct {
 	Review          Review
 	HasReview       bool
 	CurrentSnapshot bool
-	HasChecks       bool
 }
 
 // EvaluateAcceptance applies product acceptance rules without knowing how
-// checks, reviews, or snapshots were obtained.
+// checks, reviews, or snapshots were obtained. It owns the check-success
+// calculation: the engine passes the observed check results as they are and
+// never duplicates this evaluation. A rejection is a verdict about the work
+// result, while a stale snapshot is a technical violation of the working
+// copy integrity and fails the run instead of rejecting the result.
+// Unverified requires a valid approval over a current snapshot; it is never
+// returned for a missing or invalid approval or an invalid snapshot.
 func EvaluateAcceptance(input AcceptanceInput) State {
 	if strings.TrimSpace(input.Diff) == "" {
 		return Rejected
 	}
-	if !input.HasChecks {
-		return Unverified
-	}
-	for _, check := range input.Checks {
-		if check.ExitCode != 0 {
-			return Rejected
-		}
+	if !input.CurrentSnapshot {
+		return Failed
 	}
 	if !input.HasReview || !input.Review.Valid() {
 		return Rejected
@@ -57,8 +58,18 @@ func EvaluateAcceptance(input AcceptanceInput) State {
 	if input.Review.Verdict != Approve {
 		return Rejected
 	}
-	if !input.CurrentSnapshot {
-		return Rejected
+	missing := len(input.Checks) == 0
+	for _, check := range input.Checks {
+		if check.Skipped {
+			missing = true
+			continue
+		}
+		if check.ExitCode != 0 {
+			return Rejected
+		}
+	}
+	if missing {
+		return Unverified
 	}
 	return Accepted
 }

@@ -283,6 +283,62 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 	}
 }
 
+func TestFeatureReviewerEditInvalidatesApprovalButIsPreserved(t *testing.T) {
+	dir := newFeatureRepository(t)
+	actors := &featureActors{}
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
+			actors.calls = append(actors.calls, "plan")
+			return engine.PlanResult{Plan: "Add greeting by name"}, nil
+		}),
+		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			actors.calls = append(actors.calls, "implement")
+			if err := os.WriteFile(filepath.Join(req.Workdir, "greeting.txt"), []byte("hello Ada"), 0o644); err != nil {
+				return engine.DeveloperResult{}, err
+			}
+			return engine.DeveloperResult{}, nil
+		}),
+		Checker: checkerFunc(func(ctx context.Context, req engine.CheckRequest) (engine.CheckResult, error) {
+			actors.calls = append(actors.calls, "check")
+			return engine.CheckResult{ExitCode: 0}, nil
+		}),
+		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
+			actors.calls = append(actors.calls, "review")
+			// The reviewer edits a real file of the working copy and returns
+			// approve anyway.
+			if err := os.WriteFile(filepath.Join(req.Workdir, "reviewer-notes.txt"), []byte("reviewer edit"), 0o644); err != nil {
+				return engine.ReviewResult{}, err
+			}
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	headBefore := string(runGitOutput(t, dir, "rev-parse", "HEAD"))
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "Add greeting"}, dir, &out, &errOut, deps)
+	if code != 1 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "state: failed") || strings.Contains(out.String(), "state: accepted") || strings.Contains(out.String(), "state: unverified") {
+		t.Fatalf("report=%q", out.String())
+	}
+	// The approval was obtained once and never honored: no fix and no second
+	// review may run on top of it.
+	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review"; got != want {
+		t.Fatalf("calls=%q, want %q", got, want)
+	}
+	// The reviewer's own change is preserved, not rolled back.
+	if got := string(mustRead(t, filepath.Join(dir, "reviewer-notes.txt"))); got != "reviewer edit" {
+		t.Fatalf("reviewer edit lost: %q", got)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "greeting.txt"))); got != "hello Ada" {
+		t.Fatalf("work content lost: %q", got)
+	}
+	if headAfter := string(runGitOutput(t, dir, "rev-parse", "HEAD")); headAfter != headBefore {
+		t.Fatalf("HEAD changed: before=%q after=%q", headBefore, headAfter)
+	}
+}
+
 func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
 	dir := newFeatureRepository(t)
 	if err := os.MkdirAll(filepath.Join(dir, "svc", "nested"), 0o755); err != nil {

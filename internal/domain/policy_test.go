@@ -29,17 +29,22 @@ func TestPolicyBudget(t *testing.T) {
 
 func TestEvaluateAcceptance(t *testing.T) {
 	validReview := Review{Verdict: Approve}
+	requestChanges := Review{Verdict: RequestChanges, Findings: []string{"fix"}}
 	tests := []struct {
 		name  string
 		input AcceptanceInput
 		want  State
 	}{
-		{"accepted", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Accepted},
-		{"executor success does not override failed check", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
-		{"no checks is unverified", AcceptanceInput{Diff: "diff", HasChecks: false, HasReview: true, Review: validReview, CurrentSnapshot: true}, Unverified},
-		{"empty diff is rejected", AcceptanceInput{Diff: " ", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
-		{"invalid approve is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: Review{Verdict: Approve, Findings: []string{"finding"}}, CurrentSnapshot: true}, Rejected},
-		{"changed after check is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasChecks: true, HasReview: true, Review: validReview, CurrentSnapshot: false}, Rejected},
+		{"accepted", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasReview: true, Review: validReview, CurrentSnapshot: true}, Accepted},
+		{"executor success does not override failed check", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1}}, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
+		{"skipped check is unverified", AcceptanceInput{Diff: "diff", Checks: []Check{{Skipped: true}}, HasReview: true, Review: validReview, CurrentSnapshot: true}, Unverified},
+		{"partially skipped checks are unverified", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}, {Skipped: true}}, HasReview: true, Review: validReview, CurrentSnapshot: true}, Unverified},
+		{"no checks is unverified", AcceptanceInput{Diff: "diff", HasReview: true, Review: validReview, CurrentSnapshot: true}, Unverified},
+		{"empty diff is rejected", AcceptanceInput{Diff: " ", Checks: []Check{{ExitCode: 0}}, HasReview: true, Review: validReview, CurrentSnapshot: true}, Rejected},
+		{"invalid approve is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasReview: true, Review: Review{Verdict: Approve, Findings: []string{"finding"}}, CurrentSnapshot: true}, Rejected},
+		{"missing review is rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, CurrentSnapshot: true}, Rejected},
+		{"request-changes without executed checks is not unverified", AcceptanceInput{Diff: "diff", HasReview: true, Review: requestChanges, CurrentSnapshot: true}, Rejected},
+		{"stale snapshot is a technical failure, not a rejection", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0}}, HasReview: true, Review: validReview, CurrentSnapshot: false}, Failed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

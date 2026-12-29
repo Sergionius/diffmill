@@ -61,6 +61,11 @@ type StageRecord struct {
 	Attempt int
 	Check   *CheckResult
 	Review  *domain.Review
+	// Snapshot is the expected snapshot identifier of the attempt the
+	// record belongs to. Check results and review verdicts are bound to
+	// this exact snapshot and are honored only while the working copy
+	// still matches it.
+	Snapshot string
 }
 
 type Result struct {

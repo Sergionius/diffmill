@@ -65,11 +65,12 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
 			return workspaceError(ctx, err)
 		}
-		// One immutable snapshot per attempt: the expected state after
-		// implement or fix is captured once, and the full diff as well as the
-		// changed paths are derived from that recorded tree instead of an
-		// independent reread of the mutable working copy. A fix gets a fresh
-		// snapshot on the next loop, while the baseline remains immutable.
+		// One immutable expected snapshot per attempt: the state after
+		// implement or fix is captured once against the original baseline, and
+		// the full diff as well as the changed paths are derived from that
+		// recorded tree instead of an independent reread of the mutable
+		// working copy. The baseline itself never changes during the run, and
+		// a fix gets a fresh expected snapshot on the next loop iteration.
 		expected, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "snapshot failed"}
@@ -78,11 +79,19 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if err != nil {
 			return Result{State: domain.Failed, Reason: "diff failed"}
 		}
-		if strings.TrimSpace(comparison.Diff) == "" {
+		// Whether the attempt changed anything is proven by comparing the
+		// baseline tree identifier with the snapshot identifier; a non-empty
+		// diff text is never the only evidence of a change.
+		if expected.ID == baseline.Index {
 			return Result{State: domain.Rejected, Reason: "no changes"}
 		}
 		if result, done := contextResult(ctx); done {
 			return result
+		}
+		// The expected snapshot must still describe the working copy before
+		// the non-writing check stage starts.
+		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
+			return failedWorkspace(err)
 		}
 		checks, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Diff: comparison.Diff})
 		if err != nil {
@@ -92,7 +101,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		fixed := false
 		for i := range checks {
 			check := checks[i]
-			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check})
+			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check, Snapshot: expected.ID})
 			if check.ExitCode != 0 && !check.Skipped {
 				if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
 					return failedWorkspace(err)
@@ -100,7 +109,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				if !req.Policy.CanFix(fixes) {
 					return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
 				}
-				result, terminal := fix(ctx, req, deps, baseline, planText, comparison.Diff, FixReason{Check: &check}, &fixes, &history)
+				result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Check: &check}, &fixes, &history)
 				if terminal {
 					return result
 				}
@@ -120,7 +129,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		reviewChecks := checks
 		if len(reviewChecks) == 0 {
 			reviewChecks = []CheckResult{{Skipped: true}}
-			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &reviewChecks[0]})
+			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
 		} else {
 			// Preserve an explicit skipped result for reviewers even when a
 			// checker chooses to return it as its only result.
@@ -138,7 +147,10 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if err != nil {
 			return terminalError(err, "review failed")
 		}
-		history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1})
+		history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1, Snapshot: expected.ID})
+		// Freshness after the review stage: the verdict is bound to the
+		// expected snapshot of this attempt and is not honored once the
+		// working copy has moved away from it.
 		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
 			return failedWorkspace(err)
 		}
@@ -153,29 +165,30 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			}
 		}
 		if review.Verdict == domain.Approve {
-			currentSnapshot, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
+			// Final gate before issuing the result: re-check HEAD, branch,
+			// the real index and the working copy content one more time.
+			if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
+				return workspaceError(ctx, err)
+			}
+			final, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
 			if err != nil {
 				return Result{State: domain.Failed, Reason: "snapshot failed"}
 			}
-			if currentSnapshot.ID != expected.ID {
+			// Any unexpected divergence fails the run: the approval is never
+			// used and no further stage runs.
+			if final.ID != expected.ID {
 				return failedWorkspace(errors.New("workspace changed before final result"))
-			}
-			allPassed := len(checks) > 0
-			for _, check := range checks {
-				if check.Skipped || check.ExitCode != 0 {
-					allPassed = false
-				}
 			}
 			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
 				Diff: comparison.Diff, Checks: checkDomains(checks), Review: review,
-				HasReview: true, HasChecks: allPassed, CurrentSnapshot: true,
+				HasReview: true, CurrentSnapshot: final.ID == expected.ID,
 			})
 			return Result{State: state, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review}
 		}
 		if !req.Policy.CanFix(fixes) {
 			return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, planText, comparison.Diff, FixReason{Findings: review.Findings}, &fixes, &history)
+		result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, FixReason{Findings: review.Findings}, &fixes, &history)
 		if terminal {
 			result.Review = &review
 			return result
@@ -183,16 +196,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 	}
 }
 
-func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan, diff string, reason FixReason, fixes *int, history *[]StageRecord) (Result, bool) {
+// fix hands the attempt context to the next writing attempt. Progress is
+// measured against expected, the last confirmed snapshot of the previous
+// attempt; no replacement snapshot is captured before the executor runs.
+func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan string, comparison Comparison, expected Snapshot, reason FixReason, fixes *int, history *[]StageRecord) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
-	before, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-	if err != nil {
-		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
-	}
 	(*fixes)++
-	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: diff, Phase: Fix, Attempt: *fixes}
+	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: *fixes}
 	if reason.Check != nil {
 		request.Reason = reason.Check.Diagnostics
 		check := *reason.Check
@@ -213,8 +225,8 @@ func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseli
 	if err != nil {
 		return Result{State: domain.Failed, Reason: "snapshot failed"}, true
 	}
-	if after.ID == before.ID {
-		return Result{State: domain.Rejected, Diff: diff, Reason: "fix made no changes"}, true
+	if after.ID == expected.ID {
+		return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix made no changes"}, true
 	}
 	return Result{}, false
 }
@@ -259,7 +271,7 @@ func normalizeChecks(checks []CheckResult) []CheckResult {
 func checkDomains(checks []CheckResult) []domain.Check {
 	result := make([]domain.Check, 0, len(checks))
 	for _, check := range checks {
-		result = append(result, domain.Check{ExitCode: check.ExitCode})
+		result = append(result, domain.Check{ExitCode: check.ExitCode, Skipped: check.Skipped})
 	}
 	return result
 }
