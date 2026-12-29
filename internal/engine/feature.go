@@ -11,177 +11,55 @@ import (
 	"github.com/Sergionius/diffmill/internal/domain"
 )
 
+// runState carries the state shared by the internal stage operations of one
+// Run invocation: the request, the assembled dependencies, the immutable
+// baseline, the plan and the growing run history. It is a plain value
+// grouping for the sequential workflow, not a workflow framework.
+type runState struct {
+	req      RunRequest
+	deps     Dependencies
+	baseline Baseline
+	plan     string
+	fixes    int
+	history  []StageRecord
+}
+
 func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	warnings := req.Warnings
-	if warnings == nil {
-		warnings = io.Discard
+	state := &runState{req: req, deps: deps, history: make([]StageRecord, 0)}
+	defer func() { result.History = state.history }()
+	// The sequential algorithm and its transitions stay explicit: prepare,
+	// plan and implement run once, then every attempt captures one expected
+	// snapshot, executes the ordered checks and asks the reviewer, with each
+	// fix restarting from the snapshot capture.
+	if fail, done := state.prepare(ctx); done {
+		return fail
 	}
-	history := make([]StageRecord, 0)
-	defer func() { result.History = history }()
-
-	if err := validate(req, deps); err != nil {
-		return Result{State: domain.Failed, Reason: err.Error()}
+	if fail, done := state.planStage(ctx); done {
+		return fail
 	}
-	if result, done := contextResult(ctx); done {
-		return result
+	if fail, done := state.implementStage(ctx); done {
+		return fail
 	}
-	baseline, err := deps.Workspace.Baseline(ctx, req.Workdir)
-	if err != nil {
-		return terminalError(ctx, err, "workspace unavailable")
-	}
-	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
-		return terminalError(ctx, err, "workspace changed unexpectedly")
-	}
-
-	if result, done := contextResult(ctx); done {
-		return result
-	}
-	// A run without configured checks never executes or simulates a check
-	// command. The warning is observable before the first planner call so
-	// the user sees it before any executor runs.
-	if len(deps.Checks) == 0 {
-		fmt.Fprint(warnings, "checks: skipped\n")
-	}
-	planned, err := deps.Planner.Plan(ctx, PlanRequest{Task: req.Task, Workdir: req.Workdir})
-	planText := strings.TrimSpace(planned.Plan)
-	if err != nil {
-		history = append(history, StageRecord{Stage: "plan", Attempt: 1, Failed: true})
-		return terminalError(ctx, err, "planning failed")
-	}
-	if planText == "" {
-		history = append(history, StageRecord{Stage: "plan", Attempt: 1, Failed: true})
-		return Result{State: domain.Failed, Reason: "planning failed"}
-	}
-	history = append(history, StageRecord{Stage: "plan", Attempt: 1})
-	// A plan delivered during cancellation is never executed.
-	if result, done := contextResult(ctx); done {
-		history[len(history)-1].Failed = true
-		return result
-	}
-	if err := stableFiles(ctx, req.Workdir, baseline, deps.Workspace); err != nil {
-		return terminalError(ctx, err, "workspace changed unexpectedly")
-	}
-
-	if result, done := contextResult(ctx); done {
-		return result
-	}
-	if _, err = deps.Developer.Develop(ctx, DeveloperRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Phase: Implement}); err != nil {
-		history = append(history, StageRecord{Stage: "implement", Attempt: 1, Failed: true})
-		return terminalError(ctx, err, "implementation failed")
-	}
-	history = append(history, StageRecord{Stage: "implement", Attempt: 1})
-	// A workspace written during cancellation must not proceed to the
-	// verification stages, even though the executor returned success.
-	if result, done := contextResult(ctx); done {
-		history[len(history)-1].Failed = true
-		return result
-	}
-	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-		return terminalError(ctx, err, "workspace changed unexpectedly")
-	}
-
-	fixes := 0
 	for {
 		if result, done := contextResult(ctx); done {
 			return result
 		}
-		if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-			return terminalError(ctx, err, "workspace changed unexpectedly")
+		expected, comparison, fail, done := state.captureAttempt(ctx)
+		if done {
+			return fail
 		}
-		// One immutable expected snapshot per attempt: the state after
-		// implement or fix is captured once against the original baseline, and
-		// the full diff as well as the changed paths are derived from that
-		// recorded tree instead of an independent reread of the mutable
-		// working copy. The baseline itself never changes during the run, and
-		// a fix gets a fresh expected snapshot on the next loop iteration.
-		expected, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-		if err != nil {
-			return terminalError(ctx, err, "snapshot failed")
-		}
-		// A snapshot taken during cancellation is discarded before the diff
-		// is even requested.
-		if result, done := contextResult(ctx); done {
-			return result
-		}
-		comparison, err := deps.Workspace.Diff(ctx, req.Workdir, baseline, expected)
-		if err != nil {
-			return terminalError(ctx, err, "diff failed")
-		}
-		// Snapshots and diffs computed during cancellation are discarded
-		// before any decision is based on them.
-		if result, done := contextResult(ctx); done {
-			return result
-		}
-		// Whether the attempt changed anything is proven by comparing the
-		// baseline tree identifier with the snapshot identifier; a non-empty
-		// diff text is never the only evidence of a change.
-		if expected.ID == baseline.Index {
-			return Result{State: domain.Rejected, Reason: "no changes"}
-		}
-		if result, done := contextResult(ctx); done {
-			return result
-		}
-		// Each configured command is a separate check executed under engine
-		// control: commands run in declaration order, the working copy must
-		// match the expected snapshot before and after every command, and no
-		// further command starts after the first failing one.
-		var passed []CheckResult
-		var failure *CheckResult
-		for _, spec := range deps.Checks {
-			if result, done := contextResult(ctx); done {
-				return result
-			}
-			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-				return terminalError(ctx, err, "workspace changed unexpectedly")
-			}
-			check, err := deps.Checker.Check(ctx, CheckRequest{Workdir: req.Workdir, Check: spec})
-			if err != nil {
-				// A command that never ran is a technical failure, not a
-				// quality verdict: it stops the run without consuming the
-				// fix budget and without a review. The started stage is kept
-				// in the history as failed.
-				history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Snapshot: expected.ID, Failed: true})
-				return terminalError(ctx, err, "check failed")
-			}
-			if check.Skipped {
-				// A configured command must produce a real result; the
-				// skipped status is reserved for runs without configured
-				// checks.
-				history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check, Snapshot: expected.ID, Failed: true})
-				return Result{State: domain.Failed, Reason: "check failed"}
-			}
-			// The original result of the executed command is kept in the run
-			// history; any bounded view for the executor is derived from it
-			// separately and never aliases this record.
-			check.Argv = append([]string(nil), spec.Argv...)
-			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &check, Snapshot: expected.ID})
-			// A result produced during cancellation is not usable, even when
-			// the checker returned it with a zero exit.
-			if result, done := contextResult(ctx); done {
-				history[len(history)-1].Failed = true
-				return result
-			}
-			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-				return terminalError(ctx, err, "workspace changed unexpectedly")
-			}
-			if check.ExitCode != 0 {
-				failure = &check
-				break
-			}
-			passed = append(passed, check)
+		passed, failure, fail, done := state.executeChecks(ctx, expected)
+		if done {
+			return fail
 		}
 		if failure != nil {
-			// The working copy was confirmed against the expected snapshot
-			// directly before the fix context is handed to the next writing
-			// attempt.
-			if !req.Policy.CanFix(fixes) {
+			if !state.req.Policy.CanFix(state.fixes) {
 				return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Reason: "fix limit reached"}
 			}
-			result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, &FixContext{Check: boundedFailure(*failure)}, &fixes, &history)
-			if terminal {
+			if result, done := state.fixAttempt(ctx, comparison, expected, &FixContext{Check: boundedFailure(*failure)}); done {
 				return result
 			}
 			// The next attempt restarts the checks from the first command.
@@ -192,109 +70,290 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		// reviewer receives one explicit skipped status and the domain policy
 		// turns an approval into an unverified result.
 		reviewChecks := passed
-		if len(deps.Checks) == 0 {
-			if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
+		if len(state.deps.Checks) == 0 {
+			if err := stableStage(ctx, state.req.Workdir, state.baseline, expected, state.deps.Workspace); err != nil {
 				return terminalError(ctx, err, "workspace changed unexpectedly")
 			}
 			reviewChecks = []CheckResult{{Skipped: true}}
-			history = append(history, StageRecord{Stage: "check", Attempt: fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
+			state.history = append(state.history, StageRecord{Stage: "check", Attempt: state.fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
 		}
-		if result, done := contextResult(ctx); done {
-			return result
-		}
-		raw, err := deps.Reviewer.Review(ctx, ReviewRequest{Task: req.Task, Plan: planText, Workdir: req.Workdir, Diff: comparison.Diff, Checks: reviewChecks})
-		if err != nil {
-			history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1, Snapshot: expected.ID, Failed: true})
-			return terminalError(ctx, err, "review failed")
-		}
-		history = append(history, StageRecord{Stage: "review", Attempt: fixes + 1, Snapshot: expected.ID})
-		// A verdict delivered during cancellation is not honored, even when
-		// the reviewer returned approve: an interrupted run never ends in
-		// accepted or unverified.
-		if result, done := contextResult(ctx); done {
-			history[len(history)-1].Failed = true
-			return result
-		}
-		// Freshness after the review stage: the verdict is bound to the
-		// expected snapshot of this attempt and is not honored once the
-		// working copy has moved away from it.
-		if err := stableStage(ctx, req.Workdir, baseline, expected, deps.Workspace); err != nil {
-			return terminalError(ctx, err, "workspace changed unexpectedly")
-		}
-		review, err := parseReview(raw.Raw)
-		if err != nil {
-			return Result{State: domain.Failed, Reason: "invalid review"}
-		}
-		for i := range history {
-			if history[i].Stage == "review" && history[i].Attempt == fixes+1 && history[i].Review == nil {
-				history[i].Review = &review
-				break
-			}
+		review, fail, done := state.reviewStage(ctx, expected, comparison.Diff, reviewChecks)
+		if done {
+			return fail
 		}
 		if review.Verdict == domain.Approve {
-			// Final gate before issuing the result: re-check HEAD, branch,
-			// the real index and the working copy content one more time.
-			if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
-				return terminalError(ctx, err, "workspace changed unexpectedly")
-			}
-			final, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
-			if err != nil {
-				return terminalError(ctx, err, "snapshot failed")
-			}
-			// Any unexpected divergence fails the run: the approval is never
-			// used and no further stage runs.
-			if final.ID != expected.ID {
-				return terminalError(ctx, errors.New("workspace changed before final result"), "workspace changed unexpectedly")
-			}
-			// A cancellation during the final gate must never end in
-			// accepted, even when every verification returned success.
-			if result, done := contextResult(ctx); done {
-				return result
-			}
-			state := domain.EvaluateAcceptance(domain.AcceptanceInput{
-				Diff: comparison.Diff, Checks: checkDomains(reviewChecks), Review: review,
-				HasReview: true, CurrentSnapshot: final.ID == expected.ID,
-			})
-			return Result{State: state, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review}
+			return state.finalizeResult(ctx, expected, comparison, reviewChecks, review)
 		}
-		if !req.Policy.CanFix(fixes) {
+		if !state.req.Policy.CanFix(state.fixes) {
 			return Result{State: domain.Rejected, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review, Reason: "fix limit reached"}
 		}
-		result, terminal := fix(ctx, req, deps, baseline, planText, comparison, expected, &FixContext{Findings: append([]string(nil), review.Findings...)}, &fixes, &history)
-		if terminal {
+		if result, done := state.fixAttempt(ctx, comparison, expected, &FixContext{Findings: append([]string(nil), review.Findings...)}); done {
 			result.Review = &review
 			return result
 		}
 	}
 }
 
-// fix hands the attempt context to the next writing attempt. Progress is
-// measured against expected, the last confirmed snapshot of the previous
-// attempt; no replacement snapshot is captured before the executor runs.
-func fix(ctx context.Context, req RunRequest, deps Dependencies, baseline Baseline, plan string, comparison Comparison, expected Snapshot, reason *FixContext, fixes *int, history *[]StageRecord) (Result, bool) {
+// prepare validates the request, captures the immutable baseline of the run
+// and confirms that the working copy is stable before any executor runs.
+func (s *runState) prepare(ctx context.Context) (Result, bool) {
+	if err := validate(s.req, s.deps); err != nil {
+		return Result{State: domain.Failed, Reason: err.Error()}, true
+	}
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
-	(*fixes)++
+	baseline, err := s.deps.Workspace.Baseline(ctx, s.req.Workdir)
+	if err != nil {
+		return terminalError(ctx, err, "workspace unavailable"), true
+	}
+	if err := stableFiles(ctx, s.req.Workdir, baseline, s.deps.Workspace); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	if result, done := contextResult(ctx); done {
+		return result, true
+	}
+	s.baseline = baseline
+	warnings := s.req.Warnings
+	if warnings == nil {
+		warnings = io.Discard
+	}
+	// A run without configured checks never executes or simulates a check
+	// command. The warning is observable before the first planner call so
+	// the user sees it before any executor runs.
+	if len(s.deps.Checks) == 0 {
+		fmt.Fprint(warnings, "checks: skipped\n")
+	}
+	return Result{}, false
+}
+
+// planStage obtains the plan once for the whole run and confirms that the
+// working copy still matches the baseline after the planner call.
+func (s *runState) planStage(ctx context.Context) (Result, bool) {
+	planned, err := s.deps.Planner.Plan(ctx, PlanRequest{Task: s.req.Task, Workdir: s.req.Workdir})
+	planText := strings.TrimSpace(planned.Plan)
+	if err != nil {
+		s.history = append(s.history, StageRecord{Stage: "plan", Attempt: 1, Failed: true})
+		return terminalError(ctx, err, "planning failed"), true
+	}
+	if planText == "" {
+		s.history = append(s.history, StageRecord{Stage: "plan", Attempt: 1, Failed: true})
+		return Result{State: domain.Failed, Reason: "planning failed"}, true
+	}
+	s.history = append(s.history, StageRecord{Stage: "plan", Attempt: 1})
+	// A plan delivered during cancellation is never executed.
+	if result, done := contextResult(ctx); done {
+		s.history[len(s.history)-1].Failed = true
+		return result, true
+	}
+	if err := stableFiles(ctx, s.req.Workdir, s.baseline, s.deps.Workspace); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	s.plan = planText
+	return Result{}, false
+}
+
+// implementStage runs the initial writing attempt and verifies the working
+// copy against the baseline directly after it.
+func (s *runState) implementStage(ctx context.Context) (Result, bool) {
+	if result, done := contextResult(ctx); done {
+		return result, true
+	}
+	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Phase: Implement}); err != nil {
+		s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1, Failed: true})
+		return terminalError(ctx, err, "implementation failed"), true
+	}
+	s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1})
+	// A workspace written during cancellation must not proceed to the
+	// verification stages, even though the executor returned success.
+	if result, done := contextResult(ctx); done {
+		s.history[len(s.history)-1].Failed = true
+		return result, true
+	}
+	if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	return Result{}, false
+}
+
+// captureAttempt records the one immutable expected snapshot of the current
+// attempt and derives the full comparison against the original baseline
+// from the recorded tree instead of an independent reread of the mutable
+// working copy. The baseline itself never changes during the run, and a fix
+// gets a fresh expected snapshot on the next loop iteration.
+func (s *runState) captureAttempt(ctx context.Context) (Snapshot, Comparison, Result, bool) {
+	expected, err := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
+	if err != nil {
+		return Snapshot{}, Comparison{}, terminalError(ctx, err, "snapshot failed"), true
+	}
+	// A snapshot taken during cancellation is discarded before the diff
+	// is even requested.
+	if result, done := contextResult(ctx); done {
+		return Snapshot{}, Comparison{}, result, true
+	}
+	comparison, err := s.deps.Workspace.Diff(ctx, s.req.Workdir, s.baseline, expected)
+	if err != nil {
+		return Snapshot{}, Comparison{}, terminalError(ctx, err, "diff failed"), true
+	}
+	// Snapshots and diffs computed during cancellation are discarded
+	// before any decision is based on them.
+	if result, done := contextResult(ctx); done {
+		return Snapshot{}, Comparison{}, result, true
+	}
+	// Whether the attempt changed anything is proven by comparing the
+	// baseline tree identifier with the snapshot identifier; a non-empty
+	// diff text is never the only evidence of a change.
+	if expected.ID == s.baseline.Index {
+		return Snapshot{}, Comparison{}, Result{State: domain.Rejected, Reason: "no changes"}, true
+	}
+	return expected, comparison, Result{}, false
+}
+
+// executeChecks runs the configured commands in declaration order under
+// engine control: the working copy must match the expected snapshot before
+// and after every command, and no further command starts after the first
+// failing one. The original result of every executed command is kept in the
+// run history; any bounded view for the executor is derived from it
+// separately and never aliases this record.
+func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]CheckResult, *CheckResult, Result, bool) {
+	var passed []CheckResult
+	for _, spec := range s.deps.Checks {
+		if result, done := contextResult(ctx); done {
+			return nil, nil, result, true
+		}
+		if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
+			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
+		}
+		check, err := s.deps.Checker.Check(ctx, CheckRequest{Workdir: s.req.Workdir, Check: spec})
+		if err != nil {
+			// A command that never ran is a technical failure, not a
+			// quality verdict: it stops the run without consuming the
+			// fix budget and without a review. The started stage is kept
+			// in the history as failed.
+			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Snapshot: expected.ID, Failed: true})
+			return nil, nil, terminalError(ctx, err, "check failed"), true
+		}
+		if check.Skipped {
+			// A configured command must produce a real result; the
+			// skipped status is reserved for runs without configured
+			// checks.
+			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Check: &check, Snapshot: expected.ID, Failed: true})
+			return nil, nil, Result{State: domain.Failed, Reason: "check failed"}, true
+		}
+		check.Argv = append([]string(nil), spec.Argv...)
+		s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Check: &check, Snapshot: expected.ID})
+		// A result produced during cancellation is not usable, even when
+		// the checker returned it with a zero exit.
+		if result, done := contextResult(ctx); done {
+			s.history[len(s.history)-1].Failed = true
+			return nil, nil, result, true
+		}
+		if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
+			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
+		}
+		if check.ExitCode != 0 {
+			return passed, &check, Result{}, false
+		}
+		passed = append(passed, check)
+	}
+	return passed, nil, Result{}, false
+}
+
+// reviewStage hands the attempt diff and the check outcomes to the reviewer
+// and parses the structured verdict. The verdict is written directly into
+// the history record of this review stage instead of being searched across
+// the whole history afterwards.
+func (s *runState) reviewStage(ctx context.Context, expected Snapshot, diff string, checks []CheckResult) (domain.Review, Result, bool) {
+	if result, done := contextResult(ctx); done {
+		return domain.Review{}, result, true
+	}
+	// The history record of this stage is reserved before the reviewer call,
+	// so every outcome below marks exactly its own record.
+	record := len(s.history)
+	s.history = append(s.history, StageRecord{Stage: "review", Attempt: s.fixes + 1, Snapshot: expected.ID})
+	raw, err := s.deps.Reviewer.Review(ctx, ReviewRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Diff: diff, Checks: checks})
+	if err != nil {
+		s.history[record].Failed = true
+		return domain.Review{}, terminalError(ctx, err, "review failed"), true
+	}
+	// A verdict delivered during cancellation is not honored, even when
+	// the reviewer returned approve: an interrupted run never ends in
+	// accepted or unverified.
+	if result, done := contextResult(ctx); done {
+		s.history[record].Failed = true
+		return domain.Review{}, result, true
+	}
+	// Freshness after the review stage: the verdict is bound to the
+	// expected snapshot of this attempt and is not honored once the
+	// working copy has moved away from it.
+	if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
+		return domain.Review{}, terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	review, err := parseReview(raw.Raw)
+	if err != nil {
+		return domain.Review{}, Result{State: domain.Failed, Reason: "invalid review"}, true
+	}
+	s.history[record].Review = &review
+	return review, Result{}, false
+}
+
+// finalizeResult runs the final gate of an approved attempt and forms the
+// result: HEAD, branch, the real index and the working copy content are
+// re-checked once more, and the domain policy decides the state.
+func (s *runState) finalizeResult(ctx context.Context, expected Snapshot, comparison Comparison, checks []CheckResult, review domain.Review) Result {
+	// Final gate before issuing the result: re-check HEAD, branch,
+	// the real index and the working copy content one more time.
+	if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly")
+	}
+	final, err := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
+	if err != nil {
+		return terminalError(ctx, err, "snapshot failed")
+	}
+	// Any unexpected divergence fails the run: the approval is never
+	// used and no further stage runs.
+	if final.ID != expected.ID {
+		return terminalError(ctx, errors.New("workspace changed before final result"), "workspace changed unexpectedly")
+	}
+	// A cancellation during the final gate must never end in
+	// accepted, even when every verification returned success.
+	if result, done := contextResult(ctx); done {
+		return result
+	}
+	state := domain.EvaluateAcceptance(domain.AcceptanceInput{
+		Diff: comparison.Diff, Checks: checkDomains(checks), Review: review,
+		HasReview: true, CurrentSnapshot: final.ID == expected.ID,
+	})
+	return Result{State: state, Diff: comparison.Diff, ChangedPaths: comparison.ChangedPaths, Review: &review}
+}
+
+// fixAttempt hands the attempt context to the next writing attempt. Progress
+// is measured against expected, the last confirmed snapshot of the previous
+// attempt; no replacement snapshot is captured before the executor runs.
+func (s *runState) fixAttempt(ctx context.Context, comparison Comparison, expected Snapshot, reason *FixContext) (Result, bool) {
+	if result, done := contextResult(ctx); done {
+		return result, true
+	}
+	s.fixes++
 	// The structured fix context is the single reason channel: the original
 	// task, plan, fix number and the full current diff are repeated on every
 	// attempt, and the bounded context never aliases the run history.
-	request := DeveloperRequest{Task: req.Task, Plan: plan, Workdir: req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: *fixes, FixContext: reason}
-	if _, err := deps.Developer.Develop(ctx, request); err != nil {
-		*history = append(*history, StageRecord{Stage: "fix", Attempt: *fixes, Failed: true})
+	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: s.fixes, FixContext: reason}
+	if _, err := s.deps.Developer.Develop(ctx, request); err != nil {
+		s.history = append(s.history, StageRecord{Stage: "fix", Attempt: s.fixes, Failed: true})
 		return terminalError(ctx, err, "fix failed"), true
 	}
-	*history = append(*history, StageRecord{Stage: "fix", Attempt: *fixes})
+	s.history = append(s.history, StageRecord{Stage: "fix", Attempt: s.fixes})
 	// A fix written during cancellation is not verified or reviewed: the
 	// run stops as interrupted without running further stages.
 	if result, done := contextResult(ctx); done {
-		(*history)[len(*history)-1].Failed = true
+		s.history[len(s.history)-1].Failed = true
 		return result, true
 	}
-	if err := deps.Workspace.Verify(ctx, req.Workdir, baseline); err != nil {
+	if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
 		return terminalError(ctx, err, "workspace changed unexpectedly"), true
 	}
-	after, err := deps.Workspace.Snapshot(ctx, req.Workdir, baseline)
+	after, err := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
 	if err != nil {
 		return terminalError(ctx, err, "snapshot failed"), true
 	}

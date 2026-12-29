@@ -13,13 +13,13 @@ import (
 // Dependencies are supplied by the composition root or tests.
 type Dependencies = engine.Dependencies
 
-func Run(ctx context.Context, args []string, workdir string, out, errOut io.Writer, deps Dependencies) int {
+func Run(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, deps Dependencies) int {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")) {
 		fmt.Fprint(out, Help)
 		return 0
 	}
 	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
-		fmt.Fprintln(out, "diffmill", Version)
+		fmt.Fprintln(out, "diffmill", version)
 		return 0
 	}
 	if len(args) == 1 && args[0] == "doctor" {
@@ -47,8 +47,6 @@ M1 supports the feature workflow only with explicitly injected test adapters;
 production agent adapters are not connected yet. No real agent is run by the
 production binary.
 `
-
-var Version = "dev"
 
 func doctor(out io.Writer) {
 	for _, tool := range []string{"git", "pi", "codex", "claude", "opencode", "grok", "orca", "cdt"} {

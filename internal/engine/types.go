@@ -44,7 +44,14 @@ type FixContext struct {
 	Findings []string
 }
 
-type DeveloperResult struct{}
+// DeveloperResult carries the executor's brief summary of what it reports
+// having done. The summary is informational output for humans only: the
+// engine never reads it and never uses it as evidence that the changes are
+// correct — correctness is established solely by the workspace snapshot
+// comparisons, the executed checks and the review verdict.
+type DeveloperResult struct {
+	Summary string
+}
 
 // CheckSpec is one explicitly configured check command. The configured
 // checks form an ordered list that is fully known before the workflow

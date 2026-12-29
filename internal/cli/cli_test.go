@@ -26,7 +26,7 @@ func TestExitCode(t *testing.T) {
 
 func TestRunRejectsInvalidSyntaxBeforeDependencies(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := Run(context.Background(), []string{"run", "unknown", "task"}, t.TempDir(), &out, &errOut, engine.Dependencies{})
+	code := Run(context.Background(), []string{"run", "unknown", "task"}, t.TempDir(), "test", &out, &errOut, engine.Dependencies{})
 	if code != 2 || !strings.Contains(errOut.String(), "run feature <task>") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -93,7 +93,7 @@ func TestRunWarnsAboutSkippedChecksBeforePlanning(t *testing.T) {
 		}),
 		Workspace: workspace,
 	}
-	code := Run(context.Background(), []string{"run", "feature", "task"}, t.TempDir(), &out, &errOut, deps)
+	code := Run(context.Background(), []string{"run", "feature", "task"}, t.TempDir(), "test", &out, &errOut, deps)
 	if code != 3 {
 		t.Fatalf("code=%d out=%q errOut=%q", code, out.String(), errOut.String())
 	}

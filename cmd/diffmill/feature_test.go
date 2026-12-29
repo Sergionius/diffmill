@@ -141,7 +141,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить приветствие по имени"}, dir, &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить приветствие по имени"}, dir, "dev", &out, &errOut, deps)
 	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -256,7 +256,7 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Update both modules"}, nested, &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update both modules"}, nested, "dev", &out, &errOut, deps)
 	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -329,7 +329,7 @@ func TestFeatureReviewerEditInvalidatesApprovalButIsPreserved(t *testing.T) {
 	}
 	headBefore := string(runGitOutput(t, dir, "rev-parse", "HEAD"))
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Add greeting"}, dir, &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Add greeting"}, dir, "dev", &out, &errOut, deps)
 	if code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -396,7 +396,7 @@ func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Update modules"}, nested, &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update modules"}, nested, "dev", &out, &errOut, deps)
 	if code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -511,7 +511,7 @@ func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(ctx, []string{"run", "feature", "Записать приветствие"}, dir, &out, &errOut, deps)
+	code := cli.Run(ctx, []string{"run", "feature", "Записать приветствие"}, dir, "dev", &out, &errOut, deps)
 	if code != 130 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}

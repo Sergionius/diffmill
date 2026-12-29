@@ -901,9 +901,14 @@ func TestRunRejectsAttemptWithoutChanges(t *testing.T) {
 	workspace := &statefulWorkspace{content: "clean"}
 	reviewerCalled := false
 	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
-		Planner:   plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
-		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) { return DeveloperResult{}, nil }),
-		Checker:   checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		// The executor's brief summary is informational only: it claims a
+		// complete implementation, but the attempt changed nothing, so the
+		// snapshot comparison rejects the run regardless of the summary.
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			return DeveloperResult{Summary: "implemented the whole feature"}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) { return CheckResult{ExitCode: 0}, nil }),
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			reviewerCalled = true
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil

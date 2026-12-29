@@ -27,7 +27,6 @@ func run(args []string, out, errOut io.Writer) int {
 }
 
 func runContext(ctx context.Context, args []string, out, errOut io.Writer) int {
-	cli.Version = version
 	workdir, _ := os.Getwd()
-	return cli.Run(ctx, args, workdir, out, errOut, engine.Dependencies{Workspace: git.Workspace{}})
+	return cli.Run(ctx, args, workdir, version, out, errOut, engine.Dependencies{Workspace: git.Workspace{}})
 }
