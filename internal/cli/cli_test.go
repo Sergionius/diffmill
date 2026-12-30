@@ -32,6 +32,22 @@ func TestRunRejectsInvalidSyntaxBeforeDependencies(t *testing.T) {
 	}
 }
 
+func TestHelpMatchesRecoveryCommandSyntax(t *testing.T) {
+	for _, want := range []string{
+		"diffmill status [run-id]",
+		"diffmill logs <run-id> [--attempt N]",
+		"diffmill resume <run-id> [--continue-partial]",
+		"--check 'command [args...]'",
+	} {
+		if !strings.Contains(Help, want) {
+			t.Fatalf("help missing %q: %s", want, Help)
+		}
+	}
+	if strings.Contains(Help, "resume <run-id> [--developer") {
+		t.Fatalf("help advertises unsupported resume provider flags: %s", Help)
+	}
+}
+
 type fnPlanner func(context.Context, engine.PlanRequest) (engine.PlanResult, error)
 
 func (f fnPlanner) Plan(ctx context.Context, r engine.PlanRequest) (engine.PlanResult, error) {

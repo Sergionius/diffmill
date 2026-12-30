@@ -91,9 +91,7 @@ Usage:
   diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
   diffmill status [run-id]
   diffmill logs <run-id> [--attempt N]
-  diffmill resume <run-id> [--check 'command [args...]']...
-      [--developer pi|claude|codex|omp|opencode]
-      [--reviewer pi|claude|codex|omp|opencode]
+  diffmill resume <run-id> [--continue-partial]
       [--check 'command [args...]']...
 
 Defaults: planner=pi, developer=pi, reviewer=claude.
