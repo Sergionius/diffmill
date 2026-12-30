@@ -23,12 +23,12 @@ func TestParseOptionsDefaults(t *testing.T) {
 func TestParseOptionsAllowsIndependentProviders(t *testing.T) {
 	opts, err := ParseOptions([]string{
 		"run", "feature", "task",
-		"--planner", "claude", "--developer", "claude", "--reviewer", "pi",
+		"--planner", "codex", "--developer", "omp", "--reviewer", "opencode",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := []Provider{opts.Planner, opts.Developer, opts.Reviewer}; !reflect.DeepEqual(got, []Provider{ProviderClaude, ProviderClaude, ProviderPi}) {
+	if got := []Provider{opts.Planner, opts.Developer, opts.Reviewer}; !reflect.DeepEqual(got, []Provider{ProviderCodex, ProviderOMP, ProviderOpenCode}) {
 		t.Fatalf("providers = %v", got)
 	}
 }

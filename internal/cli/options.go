@@ -11,9 +11,21 @@ import (
 // Provider identifies the CLI used for one workflow role.
 type Provider string
 
+// Executor is the common provider contract used by the composition root. The
+// engine keeps its role-specific ports; this interface only groups them at the
+// dependency assembly boundary.
+type Executor interface {
+	engine.Planner
+	engine.Developer
+	engine.Reviewer
+}
+
 const (
-	ProviderPi     Provider = "pi"
-	ProviderClaude Provider = "claude"
+	ProviderPi       Provider = "pi"
+	ProviderClaude   Provider = "claude"
+	ProviderCodex    Provider = "codex"
+	ProviderOMP      Provider = "omp"
+	ProviderOpenCode Provider = "opencode"
 )
 
 // Options contains the validated, provider-independent configuration of a run.
@@ -78,10 +90,10 @@ func ParseOptions(args []string) (Options, error) {
 
 func parseProvider(value string) (Provider, error) {
 	switch Provider(value) {
-	case ProviderPi, ProviderClaude:
+	case ProviderPi, ProviderClaude, ProviderCodex, ProviderOMP, ProviderOpenCode:
 		return Provider(value), nil
 	default:
-		return "", fmt.Errorf("unknown provider %q (want pi or claude)", value)
+		return "", fmt.Errorf("unknown provider %q (want pi, claude, codex, omp, or opencode)", value)
 	}
 }
 

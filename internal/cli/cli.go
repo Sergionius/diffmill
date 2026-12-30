@@ -71,11 +71,13 @@ const Help = `Diffmill — local-first software factory for coding agents
 
 Usage:
   diffmill [--help | --version | doctor]
-  diffmill run feature <task> [--planner pi|claude] [--developer pi|claude]
-      [--reviewer pi|claude] [--check 'command [args...]']...
+  diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
+      [--developer pi|claude|codex|omp|opencode]
+      [--reviewer pi|claude|codex|omp|opencode]
+      [--check 'command [args...]']...
 
 Defaults: planner=pi, developer=pi, reviewer=claude.
-Pi and Claude are launched as external agents; --check commands are trusted
+Providers are selected independently for each role; --check commands are trusted
 and executed directly without shell interpretation from the repository root.
 `
 

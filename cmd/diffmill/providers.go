@@ -11,67 +11,75 @@ import (
 	"github.com/Sergionius/diffmill/internal/adapters/pi"
 	"github.com/Sergionius/diffmill/internal/adapters/process"
 	"github.com/Sergionius/diffmill/internal/cli"
-	"github.com/Sergionius/diffmill/internal/engine"
 )
 
-var errProviderUnavailable = errors.New("provider unavailable")
+var (
+	errProviderUnavailable   = errors.New("provider unavailable")
+	errProviderNotConfigured = errors.New("feature adapters are not configured")
+)
+
+type providerSpec struct {
+	executable string
+	new        func(string, process.Runner) cli.Executor
+}
+
+// providerRegistry is deliberately a composition-root registry. Provider
+// protocols stay in their adapters and the engine only receives role ports.
+var providerRegistry = map[cli.Provider]providerSpec{
+	cli.ProviderPi: {
+		executable: "pi",
+		new:        func(path string, runner process.Runner) cli.Executor { return pi.New(path, runner) },
+	},
+	cli.ProviderClaude: {
+		executable: "claude",
+		new:        func(path string, runner process.Runner) cli.Executor { return claude.New(path, runner) },
+	},
+	cli.ProviderCodex:    {executable: "codex"},
+	cli.ProviderOMP:      {executable: "omp"},
+	cli.ProviderOpenCode: {executable: "opencode"},
+}
 
 func productionDependencies(_ context.Context, options cli.Options) (cli.Dependencies, error) {
-	piPath, claudePath, err := selectedProviderPaths(options)
+	paths, err := selectedProviderPaths(options)
 	if err != nil {
 		return cli.Dependencies{}, err
 	}
 
 	runner := process.NewRunner(process.DefaultTimeoutPolicy())
-	piAdapter := pi.New(piPath, runner)
-	claudeAdapter := claude.New(claudePath, runner)
+	executors := make(map[cli.Provider]cli.Executor)
+	for provider, path := range paths {
+		spec := providerRegistry[provider]
+		if spec.new == nil {
+			return cli.Dependencies{}, fmt.Errorf("%w: %s", errProviderNotConfigured, provider)
+		}
+		executors[provider] = spec.new(path, runner)
+	}
 	return cli.Dependencies{
-		Planner:   choosePlanner(options.Planner, piAdapter, claudeAdapter),
-		Developer: chooseDeveloper(options.Developer, piAdapter, claudeAdapter),
-		Reviewer:  chooseReviewer(options.Reviewer, piAdapter, claudeAdapter),
+		Planner:   executors[options.Planner],
+		Developer: executors[options.Developer],
+		Reviewer:  executors[options.Reviewer],
 		Checker:   process.NewChecker(runner),
 		Workspace: git.Workspace{},
 	}, nil
 }
 
-func selectedProviderPaths(options cli.Options) (string, string, error) {
-	needPi := options.Planner == cli.ProviderPi || options.Developer == cli.ProviderPi || options.Reviewer == cli.ProviderPi
-	needClaude := options.Planner == cli.ProviderClaude || options.Developer == cli.ProviderClaude || options.Reviewer == cli.ProviderClaude
-	var piPath, claudePath string
-	if needPi {
-		var err error
-		piPath, err = exec.LookPath("pi")
-		if err != nil {
-			return "", "", fmt.Errorf("%w: pi", errProviderUnavailable)
+func selectedProviderPaths(options cli.Options) (map[cli.Provider]string, error) {
+	selected := map[cli.Provider]bool{
+		options.Planner:   true,
+		options.Developer: true,
+		options.Reviewer:  true,
+	}
+	paths := make(map[cli.Provider]string, len(selected))
+	for provider := range selected {
+		spec, ok := providerRegistry[provider]
+		if !ok {
+			return nil, fmt.Errorf("unknown provider %q", provider)
 		}
-	}
-	if needClaude {
-		var err error
-		claudePath, err = exec.LookPath("claude")
+		path, err := exec.LookPath(spec.executable)
 		if err != nil {
-			return "", "", fmt.Errorf("%w: claude", errProviderUnavailable)
+			return nil, fmt.Errorf("%w: %s", errProviderUnavailable, spec.executable)
 		}
+		paths[provider] = path
 	}
-	return piPath, claudePath, nil
-}
-
-func choosePlanner(provider cli.Provider, piAdapter pi.Adapter, claudeAdapter claude.Adapter) engine.Planner {
-	if provider == cli.ProviderClaude {
-		return claudeAdapter
-	}
-	return piAdapter
-}
-
-func chooseDeveloper(provider cli.Provider, piAdapter pi.Adapter, claudeAdapter claude.Adapter) engine.Developer {
-	if provider == cli.ProviderClaude {
-		return claudeAdapter
-	}
-	return piAdapter
-}
-
-func chooseReviewer(provider cli.Provider, piAdapter pi.Adapter, claudeAdapter claude.Adapter) engine.Reviewer {
-	if provider == cli.ProviderClaude {
-		return claudeAdapter
-	}
-	return piAdapter
+	return paths, nil
 }
