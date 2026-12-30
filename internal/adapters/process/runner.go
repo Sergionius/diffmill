@@ -1,0 +1,304 @@
+// Package process provides bounded, shell-free execution of external programs.
+package process
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+)
+
+const (
+	// DefaultMaxStdoutRecordBytes bounds one streamed stdout record.
+	DefaultMaxStdoutRecordBytes = 1 << 20
+	// DefaultMaxOutputBytes bounds each captured output stream.
+	DefaultMaxOutputBytes = 16 << 20
+)
+
+// StdinMode describes how stdin is attached to a process.
+type StdinMode uint8
+
+const (
+	StdinAbsent StdinMode = iota
+	StdinOptional
+	StdinRequired
+)
+
+// StdinSpec is the input supplied to a process. KeepOpen is intended for a
+// bidirectional protocol; the caller must close the returned process stdin
+// through the streaming API before waiting for a protocol final response.
+type StdinSpec struct {
+	Mode     StdinMode
+	Data     []byte
+	KeepOpen bool
+	// OnOpen is used by a bidirectional protocol to write commands and then
+	// close stdin at its protocol-defined point. It runs in the stdin worker.
+	OnOpen func(io.WriteCloser) error
+}
+
+// Request contains all process parameters. Args are passed directly to
+// Executable; no shell, quoting, expansion, or global directory change is
+// involved.
+type Request struct {
+	Executable string
+	Args       []string
+	Dir        string
+	Stdin      StdinSpec
+
+	// StdoutRecord is called synchronously, in the stdout reader goroutine,
+	// for each newline-delimited record (or the final unterminated record).
+	StdoutRecord func([]byte) error
+	MaxRecord    int
+	MaxStdout    int
+	MaxStderr    int
+}
+
+// StdinResult records the outcome of transmitting the requested input.
+type StdinResult struct {
+	Mode           StdinMode
+	Bytes          int
+	Complete       bool
+	Closed         bool
+	TechnicalError error
+}
+
+// ExitKind distinguishes process termination from launch and transport failures.
+type ExitKind uint8
+
+const (
+	ExitUnknown ExitKind = iota
+	ExitNormal
+	ExitSignaled
+	ExitNotStarted
+	ExitCanceled
+	ExitTransportError
+)
+
+// Result is returned even for process and transport failures. ExitCode is -1
+// when the process did not produce an exit status.
+type Result struct {
+	ExitCode       int
+	ExitKind       ExitKind
+	Stdout         string
+	Stderr         string
+	Stdin          StdinResult
+	TechnicalError error
+}
+
+// Runner executes one process invocation.
+type Runner struct{}
+
+// Run executes req and waits exactly once for the process and its I/O workers.
+func (Runner) Run(ctx context.Context, req Request) Result {
+	return run(ctx, req)
+}
+
+// Run is the package-level convenience form of Runner.Run.
+func Run(ctx context.Context, req Request) Result { return run(ctx, req) }
+
+func run(ctx context.Context, req Request) Result {
+	result := Result{ExitCode: -1, ExitKind: ExitUnknown, Stdin: StdinResult{Mode: req.Stdin.Mode}}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req.Executable == "" {
+		result.ExitKind = ExitNotStarted
+		result.TechnicalError = errors.New("process executable is empty")
+		return result
+	}
+	if req.Stdin.Mode == StdinAbsent && len(req.Stdin.Data) != 0 {
+		result.ExitKind = ExitNotStarted
+		result.TechnicalError = errors.New("stdin data supplied with absent stdin")
+		return result
+	}
+	maxRecord := req.MaxRecord
+	if maxRecord <= 0 {
+		maxRecord = DefaultMaxStdoutRecordBytes
+	}
+	maxStdout, maxStderr := req.MaxStdout, req.MaxStderr
+	if maxStdout <= 0 {
+		maxStdout = DefaultMaxOutputBytes
+	}
+	if maxStderr <= 0 {
+		maxStderr = DefaultMaxOutputBytes
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, req.Executable, req.Args...)
+	cmd.Dir = req.Dir
+
+	var stdin io.WriteCloser
+	if req.Stdin.Mode != StdinAbsent {
+		var err error
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			result.ExitKind = ExitNotStarted
+			result.TechnicalError = fmt.Errorf("create stdin pipe: %w", err)
+			return result
+		}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		result.ExitKind = ExitNotStarted
+		result.TechnicalError = fmt.Errorf("create stdout pipe: %w", err)
+		return result
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		result.TechnicalError = fmt.Errorf("create stderr pipe: %w", err)
+		return result
+	}
+	if err := cmd.Start(); err != nil {
+		result.ExitKind = ExitNotStarted
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.ExitKind = ExitCanceled
+			result.TechnicalError = ctxErr
+		} else {
+			result.TechnicalError = fmt.Errorf("start %q: %w", req.Executable, err)
+		}
+		return result
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var streamErr error
+	setStreamErr := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		if streamErr == nil {
+			streamErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+	var out, errOut strings.Builder
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		setStreamErr(readStdout(stdout, &out, maxStdout, maxRecord, req.StdoutRecord))
+	}()
+	go func() { defer wg.Done(); setStreamErr(readOutput(stderr, &errOut, maxStderr)) }()
+
+	if stdin != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { _ = stdin.Close(); result.Stdin.Closed = true }()
+			if req.Stdin.OnOpen != nil {
+				if callbackErr := req.Stdin.OnOpen(stdin); callbackErr != nil {
+					result.Stdin.TechnicalError = fmt.Errorf("stdin callback: %w", callbackErr)
+					setStreamErr(result.Stdin.TechnicalError)
+				}
+				return
+			}
+			if req.Stdin.KeepOpen {
+				<-runCtx.Done()
+				return
+			}
+			n, writeErr := stdin.Write(req.Stdin.Data)
+			result.Stdin.Bytes = n
+			if writeErr == nil && n == len(req.Stdin.Data) {
+				result.Stdin.Complete = true
+				return
+			}
+			if (errors.Is(writeErr, io.ErrClosedPipe) || errors.Is(writeErr, syscall.EPIPE)) && req.Stdin.Mode == StdinOptional {
+				return
+			}
+			if writeErr == nil && n != len(req.Stdin.Data) {
+				writeErr = io.ErrShortWrite
+			}
+			if writeErr != nil {
+				result.Stdin.TechnicalError = fmt.Errorf("write stdin: %w", writeErr)
+				setStreamErr(result.Stdin.TechnicalError)
+			}
+		}()
+	}
+
+	waitErr := cmd.Wait()
+	// Release a kept-open stdin after the child has exited, then join all
+	// workers. This is the single point at which the process is waited for.
+	cancel()
+	wg.Wait()
+	result.Stdout, result.Stderr = out.String(), errOut.String()
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			result.ExitCode = exitErr.ExitCode()
+			result.ExitKind = ExitNormal
+			if status, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				result.ExitKind = ExitSignaled
+			}
+		}
+	} else {
+		result.ExitCode, result.ExitKind = 0, ExitNormal
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		result.ExitKind = ExitCanceled
+		result.TechnicalError = ctxErr
+	} else {
+		mu.Lock()
+		result.TechnicalError = streamErr
+		mu.Unlock()
+		if result.TechnicalError == nil && result.Stdin.TechnicalError != nil {
+			result.TechnicalError = result.Stdin.TechnicalError
+		}
+		if result.TechnicalError != nil {
+			result.ExitKind = ExitTransportError
+		}
+	}
+	return result
+}
+
+func readStdout(r io.Reader, dst *strings.Builder, maxOutput, maxRecord int, callback func([]byte) error) error {
+	br := bufio.NewReader(r)
+	total := 0
+	for {
+		record, err := br.ReadBytes('\n')
+		if len(record) > 0 {
+			total += len(record)
+			if total > maxOutput {
+				return fmt.Errorf("stdout exceeds %d bytes", maxOutput)
+			}
+			if len(record) > maxRecord {
+				return fmt.Errorf("stdout record exceeds %d bytes", maxRecord)
+			}
+			_, _ = dst.Write(record)
+			if callback != nil {
+				payload := record
+				if payload[len(payload)-1] == '\n' {
+					payload = payload[:len(payload)-1]
+				}
+				if err := callback(payload); err != nil {
+					return fmt.Errorf("stdout callback: %w", err)
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("read stdout: %w", err)
+		}
+	}
+}
+
+func readOutput(r io.Reader, dst *strings.Builder, max int) error {
+	limited := io.LimitReader(r, int64(max)+1)
+	data, err := io.ReadAll(limited)
+	if len(data) > max {
+		return fmt.Errorf("stderr exceeds %d bytes", max)
+	}
+	_, _ = dst.Write(data)
+	if err != nil {
+		return fmt.Errorf("read stderr: %w", err)
+	}
+	return nil
+}
