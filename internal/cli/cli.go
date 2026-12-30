@@ -7,7 +7,6 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 	"io"
 	"os/exec"
-	"strings"
 )
 
 // Dependencies are supplied by the composition root or tests.
@@ -26,13 +25,18 @@ func Run(ctx context.Context, args []string, workdir, version string, out, errOu
 		doctor(out)
 		return 0
 	}
-	if len(args) != 3 || args[0] != "run" || args[1] != "feature" || strings.TrimSpace(args[2]) == "" {
+	options, err := ParseOptions(args)
+	if err != nil {
+		fmt.Fprintln(errOut, err)
 		fmt.Fprint(errOut, Help)
 		return 2
 	}
 	// Progress warnings, such as the skipped-checks notice, go to stderr
 	// while the run is still executing.
-	result := engine.Run(ctx, engine.RunRequest{Task: args[2], Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut}, deps)
+	if options.Checks != nil {
+		deps.Checks = options.Checks
+	}
+	result := engine.Run(ctx, engine.RunRequest{Task: options.Task, Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut}, deps)
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)
 }

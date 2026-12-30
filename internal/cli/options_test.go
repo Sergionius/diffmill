@@ -1,0 +1,93 @@
+package cli
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/Sergionius/diffmill/internal/engine"
+)
+
+func TestParseOptionsDefaults(t *testing.T) {
+	opts, err := ParseOptions([]string{"run", "feature", "добавить email"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Task != "добавить email" || opts.Planner != ProviderPi || opts.Developer != ProviderPi || opts.Reviewer != ProviderClaude {
+		t.Fatalf("options = %+v", opts)
+	}
+	if len(opts.Checks) != 0 {
+		t.Fatalf("checks = %+v", opts.Checks)
+	}
+}
+
+func TestParseOptionsAllowsIndependentProviders(t *testing.T) {
+	opts, err := ParseOptions([]string{
+		"run", "feature", "task",
+		"--planner", "claude", "--developer", "claude", "--reviewer", "pi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := []Provider{opts.Planner, opts.Developer, opts.Reviewer}; !reflect.DeepEqual(got, []Provider{ProviderClaude, ProviderClaude, ProviderPi}) {
+		t.Fatalf("providers = %v", got)
+	}
+}
+
+func TestParseOptionsPreservesCheckOrderAndLiteralArgv(t *testing.T) {
+	opts, err := ParseOptions([]string{
+		"run", "feature", "task",
+		"--check", `go test "./pkg with space"`,
+		"--check", `printf '%s' '$HOME' '*.go'`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []engine.CheckSpec{
+		{Argv: []string{"go", "test", "./pkg with space"}},
+		{Argv: []string{"printf", "%s", "$HOME", "*.go"}},
+	}
+	if !reflect.DeepEqual(opts.Checks, want) {
+		t.Fatalf("checks = %#v, want %#v", opts.Checks, want)
+	}
+}
+
+func TestParseCommandLineSupportsEscapingAndQuotes(t *testing.T) {
+	got, err := parseCommandLine(`tool one\ two "three four" 'five six' \|`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"tool", "one two", "three four", "five six", "|"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("argv = %#v, want %#v", got, want)
+	}
+}
+
+func TestParseOptionsRejectsInvalidInput(t *testing.T) {
+	cases := [][]string{
+		{"run", "feature", "task", "--planner", "gemini"},
+		{"run", "feature", "task", "--planner", "pi", "--planner", "claude"},
+		{"run", "feature", "task", "--unknown"},
+		{"run", "feature", "task", "--check"},
+		{"run", "feature", "task", "--check", ""},
+		{"run", "feature", "task", "--check", `tool ''`},
+		{"run", "feature", "task", "--check", `tool "unterminated`},
+		{"run", "feature", "task", "--check", `tool trailing\`},
+		{"run", "feature", "task", "--check", `tool | other`},
+		{"run", "feature", "task", "extra"},
+	}
+	for _, args := range cases {
+		if _, err := ParseOptions(args); err == nil {
+			t.Errorf("ParseOptions(%q) succeeded", args)
+		}
+	}
+}
+
+func TestParseOptionsDoesNotExecuteCommandSubstitution(t *testing.T) {
+	opts, err := ParseOptions([]string{"run", "feature", "task", "--check", `printf '$(touch should-not-exist)'`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opts.Checks[0].Argv; !reflect.DeepEqual(got, []string{"printf", "$(touch should-not-exist)"}) {
+		t.Fatalf("argv = %#v", got)
+	}
+}

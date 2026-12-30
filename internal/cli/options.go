@@ -1,0 +1,170 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Sergionius/diffmill/internal/engine"
+)
+
+// Provider identifies the CLI used for one workflow role.
+type Provider string
+
+const (
+	ProviderPi     Provider = "pi"
+	ProviderClaude Provider = "claude"
+)
+
+// Options contains the validated, provider-independent configuration of a run.
+type Options struct {
+	Task      string
+	Planner   Provider
+	Developer Provider
+	Reviewer  Provider
+	Checks    []engine.CheckSpec
+}
+
+// ParseOptions validates CLI arguments without starting an executor or running
+// any command. The task is one already-tokenized CLI argument; --check values
+// are parsed as command lines without shell interpretation.
+func ParseOptions(args []string) (Options, error) {
+	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude}
+	if len(args) < 3 || args[0] != "run" || args[1] != "feature" || strings.TrimSpace(args[2]) == "" {
+		return Options{}, fmt.Errorf("expected run feature <task>")
+	}
+	opts.Task = args[2]
+	seen := map[string]bool{}
+	for i := 3; i < len(args); i++ {
+		flag := args[i]
+		switch flag {
+		case "--planner", "--developer", "--reviewer":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate %s", flag)
+			}
+			seen[flag] = true
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return Options{}, fmt.Errorf("missing value for %s", flag)
+			}
+			provider, err := parseProvider(args[i+1])
+			if err != nil {
+				return Options{}, fmt.Errorf("%s: %w", flag, err)
+			}
+			switch flag {
+			case "--planner":
+				opts.Planner = provider
+			case "--developer":
+				opts.Developer = provider
+			case "--reviewer":
+				opts.Reviewer = provider
+			}
+			i++
+		case "--check":
+			if i+1 >= len(args) {
+				return Options{}, fmt.Errorf("missing value for --check")
+			}
+			argv, err := parseCommandLine(args[i+1])
+			if err != nil {
+				return Options{}, fmt.Errorf("--check: %w", err)
+			}
+			opts.Checks = append(opts.Checks, engine.CheckSpec{Argv: argv})
+			i++
+		default:
+			return Options{}, fmt.Errorf("unknown or unexpected argument %q", flag)
+		}
+	}
+	return opts, nil
+}
+
+func parseProvider(value string) (Provider, error) {
+	switch Provider(value) {
+	case ProviderPi, ProviderClaude:
+		return Provider(value), nil
+	default:
+		return "", fmt.Errorf("unknown provider %q (want pi or claude)", value)
+	}
+}
+
+func parseCommandLine(input string) ([]string, error) {
+	if input == "" {
+		return nil, fmt.Errorf("empty command")
+	}
+	var argv []string
+	var word []byte
+	inSingle, inDouble, escaped, started := false, false, false, false
+	flush := func() error {
+		if !started || len(word) == 0 {
+			return fmt.Errorf("empty argument")
+		}
+		if !utf8.Valid(word) {
+			return fmt.Errorf("invalid UTF-8")
+		}
+		argv = append(argv, string(word))
+		word = word[:0]
+		started = false
+		return nil
+	}
+	for _, r := range input {
+		if escaped {
+			word = append(word, string(r)...)
+			started = true
+			escaped = false
+			continue
+		}
+		if inSingle {
+			if r == '\'' {
+				inSingle = false
+			} else {
+				word = append(word, string(r)...)
+				started = true
+			}
+			continue
+		}
+		if inDouble {
+			switch r {
+			case '"':
+				inDouble = false
+			case '\\':
+				escaped = true
+			default:
+				word = append(word, string(r)...)
+				started = true
+			}
+			continue
+		}
+		switch r {
+		case '\\':
+			escaped = true
+		case '\'':
+			inSingle, started = true, true
+		case '"':
+			inDouble, started = true, true
+		case ' ', '\t', '\n', '\r':
+			if started {
+				if err := flush(); err != nil {
+					return nil, err
+				}
+			}
+		case '|', '&', ';', '<', '>':
+			return nil, fmt.Errorf("unsupported shell operator %q", r)
+		default:
+			word = append(word, string(r)...)
+			started = true
+		}
+	}
+	if escaped {
+		return nil, fmt.Errorf("trailing escape")
+	}
+	if inSingle || inDouble {
+		return nil, fmt.Errorf("unclosed quote")
+	}
+	if started {
+		if err := flush(); err != nil {
+			return nil, err
+		}
+	}
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("empty command")
+	}
+	return argv, nil
+}
