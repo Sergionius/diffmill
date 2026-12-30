@@ -7,18 +7,24 @@ import (
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 type stream struct {
-	final    strings.Builder
-	stepDone bool
-	terminal error
-	activity chan<- process.ActivityEvent
-	tools    map[string]bool
+	expectedModel string
+	final         strings.Builder
+	stepDone      bool
+	terminal      error
+	activity      chan<- process.ActivityEvent
+	tools         map[string]bool
 }
 
 func newStream(activity chan<- process.ActivityEvent) *stream {
-	return &stream{activity: activity, tools: make(map[string]bool)}
+	return newStreamWithModel("", activity)
+}
+
+func newStreamWithModel(expectedModel string, activity chan<- process.ActivityEvent) *stream {
+	return &stream{expectedModel: expectedModel, activity: activity, tools: make(map[string]bool)}
 }
 
 func (s *stream) record(line []byte) error {
@@ -28,6 +34,9 @@ func (s *stream) record(line []byte) error {
 	var event map[string]any
 	if err := json.Unmarshal(line, &event); err != nil {
 		return fmt.Errorf("decode OpenCode JSON event: %w", err)
+	}
+	if err := checkModel(event, s.expectedModel); err != nil {
+		return err
 	}
 	typ, _ := event["type"].(string)
 	if s.stepDone && typ != "error" {
@@ -56,7 +65,7 @@ func (s *stream) record(line []byte) error {
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "error":
-		s.terminal = errors.New("OpenCode reported a terminal error")
+		s.terminal = providerError(event, "OpenCode reported a terminal error")
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	default:
 		// Some releases use the part type as the event type. Accept only the
@@ -68,6 +77,29 @@ func (s *stream) record(line []byte) error {
 			return s.recordTool(part)
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	}
+}
+
+func checkModel(event map[string]any, expected string) error {
+	actual, ok := event["model"].(string)
+	if expected != "" && ok && actual != expected {
+		return engine.ErrModelMismatch
+	}
+	return nil
+}
+
+func providerError(event map[string]any, fallback string) error {
+	code, _ := event["code"].(string)
+	if nested, ok := event["error"].(map[string]any); ok {
+		code, _ = nested["code"].(string)
+	}
+	switch strings.ToLower(code) {
+	case "model_not_found", "invalid_model", "unknown_model":
+		return engine.ErrUnknownModel
+	case "authentication_error", "unauthorized", "auth_error":
+		return engine.ErrAuthorization
+	default:
+		return errors.New(fallback)
 	}
 }
 

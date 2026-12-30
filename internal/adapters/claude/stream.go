@@ -7,18 +7,24 @@ import (
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 type stream struct {
-	final    string
-	result   bool
-	terminal error
-	activity chan<- process.ActivityEvent
-	tools    map[string]bool
+	expectedModel string
+	final         string
+	result        bool
+	terminal      error
+	activity      chan<- process.ActivityEvent
+	tools         map[string]bool
 }
 
 func newStream(activity chan<- process.ActivityEvent) *stream {
-	return &stream{activity: activity, tools: make(map[string]bool)}
+	return newStreamWithModel("", activity)
+}
+
+func newStreamWithModel(expectedModel string, activity chan<- process.ActivityEvent) *stream {
+	return &stream{expectedModel: expectedModel, activity: activity, tools: make(map[string]bool)}
 }
 
 func (s *stream) record(line []byte) error {
@@ -28,6 +34,9 @@ func (s *stream) record(line []byte) error {
 	var event map[string]any
 	if err := json.Unmarshal(line, &event); err != nil {
 		return fmt.Errorf("decode Claude JSONL event: %w", err)
+	}
+	if err := checkModel(event, s.expectedModel); err != nil {
+		return err
 	}
 	typ, _ := event["type"].(string)
 	switch typ {
@@ -46,7 +55,7 @@ func (s *stream) record(line []byte) error {
 		// An error envelope is terminal unless the stream explicitly marks it
 		// as recoverable. The final result remains authoritative after recovery.
 		if recoverable, _ := event["recoverable"].(bool); !recoverable {
-			s.terminal = errors.New("Claude reported a terminal error")
+			s.terminal = providerError(event, "Claude reported a terminal error")
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	default:
@@ -55,6 +64,29 @@ func (s *stream) record(line []byte) error {
 		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	}
 	return nil
+}
+
+func checkModel(event map[string]any, expected string) error {
+	actual, ok := event["model"].(string)
+	if expected != "" && ok && actual != expected {
+		return engine.ErrModelMismatch
+	}
+	return nil
+}
+
+func providerError(event map[string]any, fallback string) error {
+	code, _ := event["code"].(string)
+	if nested, ok := event["error"].(map[string]any); ok {
+		code, _ = nested["code"].(string)
+	}
+	switch strings.ToLower(code) {
+	case "model_not_found", "invalid_model", "unknown_model":
+		return engine.ErrUnknownModel
+	case "authentication_error", "unauthorized", "auth_error":
+		return engine.ErrAuthorization
+	default:
+		return errors.New(fallback)
+	}
 }
 
 func (s *stream) recordAssistant(event map[string]any) error {
@@ -108,7 +140,7 @@ func (s *stream) recordResult(event map[string]any) error {
 	isError, _ := event["is_error"].(bool)
 	subtype, _ := event["subtype"].(string)
 	if isError || (subtype != "" && subtype != "success") {
-		s.terminal = errors.New("Claude returned a terminal error")
+		s.terminal = providerError(event, "Claude returned a terminal error")
 		return nil
 	}
 	text, _ := event["result"].(string)

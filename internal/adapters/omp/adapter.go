@@ -21,17 +21,31 @@ const (
 
 type Adapter struct {
 	executable string
+	model      string
+	modelSet   bool
 	runner     process.Runner
 }
 
 func New(executable string, runner process.Runner) Adapter {
+	return newAdapter(executable, "", false, runner)
+}
+
+// NewWithModel constructs an adapter with an explicit, qualified Oh My Pi model.
+func NewWithModel(executable, model string, runner process.Runner) Adapter {
+	return newAdapter(executable, model, true, runner)
+}
+
+func newAdapter(executable, model string, modelSet bool, runner process.Runner) Adapter {
 	if executable == "" {
 		executable = defaultExecutable
 	}
-	return Adapter{executable: executable, runner: runner}
+	return Adapter{executable: executable, model: model, modelSet: modelSet, runner: runner}
 }
 
 func NewAdapter(executable string, runner process.Runner) Adapter { return New(executable, runner) }
+func NewAdapterWithModel(executable, model string, runner process.Runner) Adapter {
+	return NewWithModel(executable, model, runner)
+}
 
 var (
 	_ engine.Planner   = Adapter{}
@@ -82,6 +96,14 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, tools string) (strin
 	if strings.TrimSpace(workdir) == "" {
 		return "", errors.New("Oh My Pi workdir is required")
 	}
+	if a.modelSet {
+		if strings.TrimSpace(a.model) == "" {
+			return "", errors.New("Oh My Pi model is required")
+		}
+		if !strings.Contains(a.model, "/") {
+			return "", errors.New("Oh My Pi model must use a provider/model identifier")
+		}
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("Oh My Pi prompt is required")
 	}
@@ -90,10 +112,10 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, tools string) (strin
 		return "", fmt.Errorf("encode Oh My Pi prompt: %w", err)
 	}
 	activity := make(chan process.ActivityEvent, 32)
-	parsed := newStream(activity)
+	parsed := newStreamWithModel(a.model, activity)
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
-		Args:       []string{"--mode=rpc", "--no-session", "--no-tools", "--tools=" + tools, "--no-ui"},
+		Args:       ompArgs(a.model, tools),
 		Dir:        workdir,
 		Activity:   activity,
 		Watchdog:   true,
@@ -114,12 +136,20 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, tools string) (strin
 		return "", errors.New("Oh My Pi prompt was not fully transmitted")
 	}
 	if result.ExitKind != process.ExitNormal || result.ExitCode != 0 {
-		return "", fmt.Errorf("Oh My Pi process ended with %s (exit %d): %s", exitKind(result.ExitKind), result.ExitCode, safeStderr(result.Stderr))
+		return "", fmt.Errorf("Oh My Pi process ended with %s (exit %d)", exitKind(result.ExitKind), result.ExitCode)
 	}
 	if err := parsed.validate(); err != nil {
 		return "", err
 	}
 	return parsed.final.String(), nil
+}
+
+func ompArgs(model, tools string) []string {
+	args := []string{"--mode=rpc", "--no-session", "--no-tools"}
+	if model != "" {
+		args = append(args, "--model="+model)
+	}
+	return append(args, "--tools="+tools, "--no-ui")
 }
 
 func ompProcessError(err error) error {
@@ -148,12 +178,4 @@ func exitKind(kind process.ExitKind) string {
 	default:
 		return "unexpected exit"
 	}
-}
-
-func safeStderr(stderr string) string {
-	stderr = strings.TrimSpace(stderr)
-	if len(stderr) > 512 {
-		stderr = stderr[len(stderr)-512:]
-	}
-	return stderr
 }

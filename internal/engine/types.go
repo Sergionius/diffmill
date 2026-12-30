@@ -218,6 +218,9 @@ var (
 	ErrCallTimeout       = errors.New("call timeout")
 	ErrInactivityTimeout = errors.New("inactivity timeout")
 	ErrActiveToolTimeout = errors.New("active tool timeout")
+	ErrUnknownModel      = errors.New("unknown model")
+	ErrAuthorization     = errors.New("authorization failed")
+	ErrModelMismatch     = errors.New("selected model mismatch")
 
 	// ErrNoHead means the repository has no commit to baseline against.
 	ErrNoHead = errors.New("repository has no HEAD")

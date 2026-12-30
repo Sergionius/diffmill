@@ -69,6 +69,14 @@ func TestAdapterAllRolesAndDeveloperPhases(t *testing.T) {
 	}
 }
 
+func TestExplicitModelArgs(t *testing.T) {
+	got := strings.Join(codexArgs("gpt-5.2", sandboxReadOnly), " ")
+	want := "exec --json --ephemeral --model gpt-5.2 --sandbox read-only -"
+	if got != want {
+		t.Fatalf("args=%q, want %q", got, want)
+	}
+}
+
 func TestAdapterRejectsMissingFinalAndTerminalError(t *testing.T) {
 	missing := codexScript(t, `{"type":"thread.started","thread_id":"t"}
 {"type":"turn.started"}

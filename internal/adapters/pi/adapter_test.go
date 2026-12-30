@@ -54,6 +54,14 @@ IFS= read -r ignored || :
 	}
 }
 
+func TestExplicitModelArgs(t *testing.T) {
+	got := strings.Join(piArgs("openai/gpt-5.2", []string{"read", "bash"}), " ")
+	want := "--mode rpc --no-session --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --model openai/gpt-5.2 --tools read,bash"
+	if got != want {
+		t.Fatalf("args=%q, want %q", got, want)
+	}
+}
+
 func TestAdapterRejectsProtocolWithoutSettled(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "bad-pi")

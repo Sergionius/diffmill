@@ -64,6 +64,14 @@ func TestAdapterAllRolesAndDeveloperPhases(t *testing.T) {
 	}
 }
 
+func TestExplicitModelArgs(t *testing.T) {
+	got := strings.Join(opencodeArgs("openai/gpt-5.2", readOnlyAgent, "prompt"), " ")
+	want := "run --format json --model openai/gpt-5.2 --agent plan prompt"
+	if got != want {
+		t.Fatalf("args=%q, want %q", got, want)
+	}
+}
+
 func TestAdapterRejectsMissingFinalAndProviderError(t *testing.T) {
 	missing := opencodeScript(t, `{"type":"text","part":{"type":"text","text":"final"}}`, "exit 0")
 	_, err := New(missing, opencodeRunner()).Develop(context.Background(), engine.DeveloperRequest{Task: "task", Plan: "plan", Diff: "diff", Phase: engine.Implement, Workdir: t.TempDir()})

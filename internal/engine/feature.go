@@ -903,6 +903,12 @@ func safeFailure(err error, fallback string) string {
 		return ErrLocalOutput.Error()
 	case errors.Is(err, ErrOutputConflict):
 		return ErrOutputConflict.Error()
+	case errors.Is(err, ErrUnknownModel):
+		return ErrUnknownModel.Error()
+	case errors.Is(err, ErrAuthorization):
+		return ErrAuthorization.Error()
+	case errors.Is(err, ErrModelMismatch):
+		return ErrModelMismatch.Error()
 	default:
 		return fallback
 	}

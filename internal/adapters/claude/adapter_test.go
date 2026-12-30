@@ -72,6 +72,13 @@ func TestAdapterRejectsPermissionErrorAndMissingResult(t *testing.T) {
 	}
 }
 
+func TestExplicitModelArgs(t *testing.T) {
+	got := strings.Join(claudeArgs("claude-opus-4-6", []string{"Read", "Bash"}), " ")
+	if !strings.Contains(got, "--model claude-opus-4-6") || !strings.Contains(got, "--safe-mode") || strings.Contains(got, "fallback-model") {
+		t.Fatalf("args=%q", got)
+	}
+}
+
 func TestAdapterRejectsNonZeroExit(t *testing.T) {
 	script := testClaudeScript(t, "exit 7\n")
 	_, err := New(script, testClaudeRunner()).Review(context.Background(), engine.ReviewRequest{Task: "task", Plan: "plan", Diff: "diff", Workdir: t.TempDir()})

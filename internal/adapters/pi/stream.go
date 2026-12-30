@@ -7,20 +7,26 @@ import (
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 type stream struct {
-	requestID string
-	final     string
-	settled   bool
-	accepted  bool
-	terminal  error
-	retrying  bool
-	activity  chan<- process.ActivityEvent
+	requestID     string
+	expectedModel string
+	final         string
+	settled       bool
+	accepted      bool
+	terminal      error
+	retrying      bool
+	activity      chan<- process.ActivityEvent
 }
 
 func newStream(requestID string, activity chan<- process.ActivityEvent) *stream {
-	return &stream{requestID: requestID, activity: activity}
+	return newStreamWithModel(requestID, "", activity)
+}
+
+func newStreamWithModel(requestID, expectedModel string, activity chan<- process.ActivityEvent) *stream {
+	return &stream{requestID: requestID, expectedModel: expectedModel, activity: activity}
 }
 
 func (s *stream) record(line []byte) error {
@@ -30,6 +36,9 @@ func (s *stream) record(line []byte) error {
 	var event map[string]any
 	if err := json.Unmarshal(line, &event); err != nil {
 		return fmt.Errorf("decode Pi JSONL event: %w", err)
+	}
+	if err := checkModel(event, s.expectedModel); err != nil {
+		return err
 	}
 	typ, _ := event["type"].(string)
 	switch typ {
@@ -81,10 +90,10 @@ func (s *stream) record(line []byte) error {
 		s.settled = true
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "agent_error", "terminal_error", "fatal_error":
-		s.terminal = errors.New("Pi reported a terminal error")
+		s.terminal = providerError(event, "Pi reported a terminal error")
 	case "error":
 		if terminalError(event) {
-			s.terminal = errors.New("Pi reported a terminal error")
+			s.terminal = providerError(event, "Pi reported a terminal error")
 		}
 	case "auto_retry_start":
 		s.final = ""
@@ -136,9 +145,32 @@ func (s *stream) validate() error {
 	return nil
 }
 
+func checkModel(event map[string]any, expected string) error {
+	actual, ok := event["model"].(string)
+	if expected != "" && ok && actual != expected {
+		return engine.ErrModelMismatch
+	}
+	return nil
+}
+
 func stringField(event map[string]any, name string) string {
 	value, _ := event[name].(string)
 	return value
+}
+
+func providerError(event map[string]any, fallback string) error {
+	code, _ := event["code"].(string)
+	if nested, ok := event["error"].(map[string]any); ok {
+		code, _ = nested["code"].(string)
+	}
+	switch strings.ToLower(code) {
+	case "model_not_found", "invalid_model", "unknown_model":
+		return engine.ErrUnknownModel
+	case "authentication_error", "unauthorized", "auth_error":
+		return engine.ErrAuthorization
+	default:
+		return errors.New(fallback)
+	}
 }
 
 func terminalError(event map[string]any) bool {

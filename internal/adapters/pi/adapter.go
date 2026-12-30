@@ -25,17 +25,31 @@ var (
 
 type Adapter struct {
 	executable string
+	model      string
+	modelSet   bool
 	runner     process.Runner
 }
 
 func New(executable string, runner process.Runner) Adapter {
+	return newAdapter(executable, "", false, runner)
+}
+
+// NewWithModel constructs an adapter with an explicit, qualified Pi model.
+func NewWithModel(executable, model string, runner process.Runner) Adapter {
+	return newAdapter(executable, model, true, runner)
+}
+
+func newAdapter(executable, model string, modelSet bool, runner process.Runner) Adapter {
 	if executable == "" {
 		executable = defaultExecutable
 	}
-	return Adapter{executable: executable, runner: runner}
+	return Adapter{executable: executable, model: model, modelSet: modelSet, runner: runner}
 }
 
 func NewAdapter(executable string, runner process.Runner) Adapter { return New(executable, runner) }
+func NewAdapterWithModel(executable, model string, runner process.Runner) Adapter {
+	return NewWithModel(executable, model, runner)
+}
 
 var (
 	_ engine.Planner   = Adapter{}
@@ -90,26 +104,30 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	if err != nil {
 		return "", err
 	}
+	if a.modelSet {
+		if strings.TrimSpace(a.model) == "" {
+			return "", errors.New("Pi model is required")
+		}
+		if !strings.Contains(a.model, "/") {
+			return "", errors.New("Pi model must use a provider/model identifier")
+		}
+	}
 	command, err := json.Marshal(map[string]any{"id": id, "type": "prompt", "message": prompt})
 	if err != nil {
 		return "", fmt.Errorf("encode Pi prompt: %w", err)
 	}
 	command = append(command, '\n')
 	activity := make(chan process.ActivityEvent, 32)
-	parsed := newStream(id, activity)
+	parsed := newStreamWithModel(id, a.model, activity)
 	// Only the stdout worker owns parsed. Validate after both workers join.
 	settled := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(settled) })
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
-		Args: []string{
-			"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp",
-			"--no-skills", "--no-prompt-templates", "--no-context-files",
-			"--tools", strings.Join(tools, ","),
-		},
-		Dir:      workdir,
-		Activity: activity,
-		Watchdog: true,
+		Args:       piArgs(a.model, tools),
+		Dir:        workdir,
+		Activity:   activity,
+		Watchdog:   true,
 		Stdin: process.StdinSpec{
 			Mode:     process.StdinRequired,
 			KeepOpen: true,
@@ -154,6 +172,14 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 		return "", err
 	}
 	return parsed.final, nil
+}
+
+func piArgs(model string, tools []string) []string {
+	args := []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	return append(args, "--tools", strings.Join(tools, ","))
 }
 
 func requestID() (string, error) {

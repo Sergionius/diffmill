@@ -113,6 +113,8 @@ func safeReason(reason string) string {
 		return engine.ErrBinaryChange.Error()
 	case reason == "feature adapters are not configured":
 		return reason
+	case reason == engine.ErrUnknownModel.Error(), reason == engine.ErrAuthorization.Error(), reason == engine.ErrModelMismatch.Error():
+		return reason
 	case strings.HasPrefix(reason, "provider unavailable"):
 		return "provider unavailable"
 	case reason == "check commands are configured without a checker":

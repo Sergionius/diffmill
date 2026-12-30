@@ -54,6 +54,14 @@ func TestAdapterAllRolesAndDeveloperPhases(t *testing.T) {
 	}
 }
 
+func TestExplicitModelArgs(t *testing.T) {
+	got := strings.Join(ompArgs("openai/gpt-5.2", readOnlyTools), " ")
+	want := "--mode=rpc --no-session --no-tools --model=openai/gpt-5.2 --tools=read,grep,glob --no-ui"
+	if got != want {
+		t.Fatalf("args=%q, want %q", got, want)
+	}
+}
+
 func TestAdapterRejectsExitZeroWithoutFinalAndNonZero(t *testing.T) {
 	missing := ompScript(t, `{"type":"ready"}`, "exit 0")
 	_, err := New(missing, ompRunner()).Develop(context.Background(), engine.DeveloperRequest{Task: "task", Plan: "plan", Phase: engine.Implement, Workdir: t.TempDir()})

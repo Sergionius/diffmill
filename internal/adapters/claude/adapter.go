@@ -20,17 +20,31 @@ var (
 
 type Adapter struct {
 	executable string
+	model      string
+	modelSet   bool
 	runner     process.Runner
 }
 
 func New(executable string, runner process.Runner) Adapter {
+	return newAdapter(executable, "", false, runner)
+}
+
+// NewWithModel constructs an adapter with an explicit Claude model.
+func NewWithModel(executable, model string, runner process.Runner) Adapter {
+	return newAdapter(executable, model, true, runner)
+}
+
+func newAdapter(executable, model string, modelSet bool, runner process.Runner) Adapter {
 	if executable == "" {
 		executable = defaultExecutable
 	}
-	return Adapter{executable: executable, runner: runner}
+	return Adapter{executable: executable, model: model, modelSet: modelSet, runner: runner}
 }
 
 func NewAdapter(executable string, runner process.Runner) Adapter { return New(executable, runner) }
+func NewAdapterWithModel(executable, model string, runner process.Runner) Adapter {
+	return NewWithModel(executable, model, runner)
+}
 
 var (
 	_ engine.Planner   = Adapter{}
@@ -81,11 +95,14 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	if strings.TrimSpace(workdir) == "" {
 		return "", errors.New("Claude workdir is required")
 	}
+	if a.modelSet && strings.TrimSpace(a.model) == "" {
+		return "", errors.New("Claude model is required")
+	}
 	activity := make(chan process.ActivityEvent, 32)
-	parsed := newStream(activity)
+	parsed := newStreamWithModel(a.model, activity)
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
-		Args:       claudeArgs(tools),
+		Args:       claudeArgs(a.model, tools),
 		Dir:        workdir,
 		Activity:   activity,
 		Watchdog:   true,
@@ -114,12 +131,16 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	return parsed.final, nil
 }
 
-func claudeArgs(tools []string) []string {
+func claudeArgs(model string, tools []string) []string {
 	args := []string{
 		"--print", "--verbose", "--input-format", "text", "--output-format", "stream-json",
 		"--no-session-persistence", "--safe-mode", "--strict-mcp-config",
-		"--permission-prompts", "none", "--tools",
+		"--permission-prompts", "none",
 	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, "--tools")
 	args = append(args, tools...)
 	args = append(args, "--allowed-tools")
 	args = append(args, tools...)
