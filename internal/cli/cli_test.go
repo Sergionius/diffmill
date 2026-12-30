@@ -32,8 +32,16 @@ func TestRunRejectsInvalidSyntaxBeforeDependencies(t *testing.T) {
 	}
 }
 
-func TestHelpMatchesRecoveryCommandSyntax(t *testing.T) {
+func TestHelpMatchesM4CommandSyntax(t *testing.T) {
 	for _, want := range []string{
+		"diffmill init",
+		"diffmill run feature <task>",
+		"--planner pi|claude|codex|omp|opencode",
+		"--developer pi|claude|codex|omp|opencode",
+		"--reviewer pi|claude|codex|omp|opencode",
+		"--planner-model MODEL",
+		"--developer-model MODEL",
+		"--reviewer-model MODEL",
 		"diffmill status [run-id]",
 		"diffmill logs <run-id> [--attempt N]",
 		"diffmill resume <run-id> [--continue-partial]",
@@ -45,6 +53,14 @@ func TestHelpMatchesRecoveryCommandSyntax(t *testing.T) {
 	}
 	if strings.Contains(Help, "resume <run-id> [--developer") {
 		t.Fatalf("help advertises unsupported resume provider flags: %s", Help)
+	}
+}
+
+func TestHelpDocumentsOnlyParserSupportedOptions(t *testing.T) {
+	for _, flag := range []string{"--planner-model", "--developer-model", "--reviewer-model", "--check"} {
+		if _, err := ParseOptions([]string{"run", "feature", "task", flag, "openai-codex/gpt-5.2"}); err != nil {
+			t.Fatalf("helped option %s is not accepted by parser: %v", flag, err)
+		}
 	}
 }
 

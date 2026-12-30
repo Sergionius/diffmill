@@ -111,15 +111,23 @@ const Help = `Diffmill — local-first software factory for coding agents
 Usage:
   diffmill [--help | --version | doctor]
   diffmill init
-  diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
+  diffmill run feature <task>
+      [--planner pi|claude|codex|omp|opencode]
+      [--developer pi|claude|codex|omp|opencode]
+      [--reviewer pi|claude|codex|omp|opencode]
+      [--planner-model MODEL] [--developer-model MODEL] [--reviewer-model MODEL]
+      [--check 'command [args...]']...
   diffmill status [run-id]
   diffmill logs <run-id> [--attempt N]
   diffmill resume <run-id> [--continue-partial]
       [--check 'command [args...]']...
 
-Defaults: planner=pi, developer=pi, reviewer=claude.
-Providers are selected independently for each role; --check commands are trusted
-and executed directly without shell interpretation from the repository root.
+Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured
+in global/project YAML or explicitly with the role model flags.
+Configuration priority: defaults, global config, trusted project diffmill.yaml,
+then explicit run flags. Project checks precede repeated --check values.
+Providers are selected independently; checks execute directly from the Git root,
+without shell interpretation. Run diffmill init to create the project template.
 `
 
 func doctor(out io.Writer) {

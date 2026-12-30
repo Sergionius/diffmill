@@ -2,175 +2,182 @@
 
 A local-first software factory for coding agents.
 
-## Current state: M3
+## Current state: M4
 
-Diffmill runs a sequential, persistent `feature` workflow with independent provider selection for planning, implementation, and review. It supports five CLI providers: Pi (`pi`), Claude Code (`claude`), Codex (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). Each stage is a fresh invocation: plan, implement, run the explicitly configured checks, review, and perform bounded fixes when checks or review findings require them. The engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and the shared budget of two fixes; agents do not control the workflow.
+Diffmill runs a sequential, persistent `feature` workflow with independent planner, developer, and reviewer roles. M4 adds strict project configuration, explicit model selection, trusted `diffmill.yaml` files, reproducible checks, and saved effective configuration for recovery. The five supported provider CLIs are Pi (`pi`), Claude Code (`claude`), Codex CLI (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). There are no built-in model identifiers and no automatic provider or model fallback.
 
-Every production run receives a Run ID and is persisted locally in `.diffmill/`. `status`, `logs`, and `resume` expose safe history and let a new process continue from the last confirmed checkpoint without repeating confirmed stages. Partial user changes are never automatically rolled back.
+M1–M3 guarantees remain in force: each stage is a fresh invocation; the Engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and bounded fixes; partial changes are preserved; run history is private and local; and `status`, `logs`, and safe `resume` never reset, stash, clean, or roll back user files. A non-empty diff with passing checks and approval is `accepted`; approval without checks is `unverified` (exit 3). Timeouts, protocol failures, invalid review, failed checks after the fix budget, and other technical failures are not accepted.
 
-The default roles are Pi Planner, Pi Developer, and Claude Reviewer. Roles can use different providers, and a selected provider is never silently replaced by another one. Each stage is a fresh, independent agent session with its complete context supplied explicitly. The production command runs agents and trusted checks directly, without pretending that they are test doubles:
+## Quick start
+
+From any directory inside a Git repository:
 
 ```sh
+diffmill init
+# edit diffmill.yaml and set models
+# prepare a clean working copy as required by the M3 policy
 diffmill run feature "Добавить валидацию email"
 ```
 
-A non-empty diff that passes all configured checks and receives approval is `accepted`. Approval without configured checks is `unverified` (exit 3), because acceptance was not independently verified. An empty diff, failed checks after the fix budget, invalid review, protocol failure, timeout, or other technical failure is not accepted. Partial file changes are preserved when an agent or check is interrupted or fails; Diffmill does not automatically roll them back.
+`diffmill init` finds the Git root and creates only `<git-root>/diffmill.yaml`. It never overwrites an existing file, creates runtime storage, invokes a provider, changes the Git index, or establishes trust. The generated file is an ordinary project file. Configure all three models and add only checks appropriate for the project. On first use, Diffmill displays the configuration and asks for explicit trust in an interactive terminal.
 
-## Requirements and provider setup
+## Configuration
 
-Git (`git`) and only the selected provider CLIs must be on `PATH`. Authorize each selected CLI before running a real workflow. The default combination needs `pi` and `claude`; other choices are `codex`, `omp` and `opencode`.
+### Global configuration
 
-The locally verified CLI surfaces are Pi `1.12.0`, Claude Code `2.1.346`, Codex CLI `0.177.4`, OpenCode `2.6.6`, and the installed Oh My Pi `19.9.0`. The adapters use provider-specific protocols: Pi RPC JSONL, Claude stream-json, Codex `exec --json`, OpenCode `run --format json`, and Oh My Pi RPC NDJSON. There is deliberately no universal event parser. The protocol fixtures for all five providers are local and synthetic; they confirm parser and composition behavior, not live model compatibility. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
+The optional global file is:
 
-No credentials are read or configured by Diffmill. Provider authorization happens in the provider CLI itself. Real runs can consume tokens and send the task, plan, diff, diagnostics, and review context to the selected provider.
+- macOS: `~/Library/Application Support/diffmill/config.yaml` (the exact location is `os.UserConfigDir()/diffmill/config.yaml`);
+- Linux: `$XDG_CONFIG_HOME/diffmill/config.yaml`, or the standard user configuration directory chosen by `os.UserConfigDir()` when `XDG_CONFIG_HOME` is unset.
 
-Run metadata and safe event logs omit raw provider streams, prompts, credentials, environment variables, check argv, task text, plans, and diffs. Private recovery artifacts necessarily contain the task, plan, and patch, which may include proprietary source or other sensitive data. Diagnostics are bounded and sanitized on a best-effort basis, not a guarantee of secret removal. Treat `.diffmill/` as sensitive local data.
+It may contain partial role settings, for example:
 
-## Running a feature
-
-The ordinary run uses Pi / Pi / Claude:
-
-```sh
-diffmill run feature "Добавить валидацию email"
+```yaml
+version: 1
+agents:
+  planner:
+    engine: pi
+    model: openai-codex/gpt-5.2
+  developer:
+    engine: pi
+    model: openai-codex/gpt-5.2
+  reviewer:
+    engine: claude
+    model: claude-opus-4-6
 ```
 
-Roles can be selected independently:
+The global file contains only role engines and models. It cannot contain workflows, checks, secrets, credentials, environment variables, or arbitrary process options. It is not created automatically.
 
-```sh
-diffmill run feature "Добавить валидацию email" \
-  --planner claude --developer claude --reviewer pi
+### Project configuration
+
+The project file is always `<git-root>/diffmill.yaml`, even when the command starts in a nested directory. M4 accepts only version 1 and one `feature` workflow:
+
+```yaml
+version: 1
+
+agents:
+  planner:
+    engine: pi
+    model: openai-codex/gpt-5.2
+  developer:
+    engine: pi
+    model: openai-codex/gpt-5.2-mini
+  reviewer:
+    engine: claude
+    model: claude-opus-4-6
+
+workflows:
+  feature:
+    steps:
+      - agent: planner
+      - agent: developer
+      - run: [go, vet, ./...]
+      - run: [go, test, ./...]
+      - agent: reviewer
+    max_fixes: 2
+    step_timeout: 15m
 ```
 
-The same provider can perform every role:
+The only valid step order is planner, developer, zero or more `run` steps, then reviewer. Each `run` is a non-empty argv array; it is executed directly without a shell. `max_fixes` is a non-negative integer, including `0`, and defaults to `2`. `step_timeout` is a positive Go duration and defaults to `15m`; it applies to each agent or check call. M4 does not discover checks automatically and does not support arbitrary workflows, extra roles, DAGs, loops, secrets, auth settings, or process options.
+
+### Priority and provider changes
+
+Effective settings are resolved in this order, from lowest to highest priority:
+
+1. Diffmill defaults for providers, budget, and timeout (never models);
+2. the optional global file;
+3. the trusted project file;
+4. explicit arguments for this invocation.
+
+Roles resolve independently. A higher-priority model replaces the lower-priority model. Selecting the same provider without a new model preserves its compatible lower-priority model; selecting a different provider clears the old model and requires a new compatible model. A model flag belongs to the provider resolved for that role at that level. All three roles must have a non-empty model before the first agent is called. CLI overrides do not change YAML or bypass project trust.
+
+For example, the same CLI can use different models for planner and developer:
 
 ```sh
-diffmill run feature "Добавить валидацию email" \
-  --planner pi --developer pi --reviewer pi
+diffmill run feature "Добавить авторизацию" \
+  --planner pi --planner-model openai-codex/gpt-5.2 \
+  --developer pi --developer-model openai-codex/gpt-5.2-mini \
+  --reviewer claude --reviewer-model claude-sonnet-4-5
 ```
 
-Checks are repeatable and remain in the order supplied. They run from the canonical Git repository root, and the complete ordered list starts again after every fix:
+## Provider model identifiers and authorization
+
+Diffmill passes explicit identifiers using the installed CLI's normal option:
+
+| Provider | Required identifier form | Invocation option |
+|---|---|---|
+| Pi | qualified `provider/model` | `--model <provider/model>` |
+| Claude Code | provider model identifier accepted by Claude | `--model <model>` |
+| Codex CLI | Codex model identifier | `exec --model <model>` |
+| Oh My Pi | qualified `provider/model` | `--model=<provider/model>` |
+| OpenCode | qualified `provider/model` | `run --model <provider/model>` |
+
+Pi, Oh My Pi, and OpenCode require the qualified form validated by Diffmill. Exact availability, account access, aliases, and provider-side model behavior belong to the installed CLI. `doctor` checks executable presence only; it does not prove that a model exists or that authorization works. Unknown models and authorization failures stop the run without fallback, retry with another model, or provider substitution. Authenticate each selected provider through that provider's own CLI. Diffmill never reads credential storage. Never put API keys, tokens, passwords, or other secrets in YAML.
+
+## Checks
+
+Project checks run first, in their declared order. Repeated `--check` flags append commands without sorting or deduplication:
 
 ```sh
-diffmill run feature "Добавить валидацию email" \
-  --check 'go vet ./...' \
-  --check 'go test ./...'
+diffmill run feature "Проверка" \
+  --check 'go test -race ./...'
 ```
 
-`--check` accepts one command line value. Diffmill parses it into argv with spaces, single or double quotes, and escaping. It does not invoke a shell: there is no environment expansion, globbing, command substitution, pipe, or redirection. Empty commands, malformed quoting/escaping, and shell operators are rejected before agents start. Checks are trusted commands: they can execute arbitrary programs with the current user's permissions, so only pass commands you intend to run.
+With the project example above, the effective order is `go vet ./...`, `go test ./...`, then `go test -race ./...`. After a fix, the complete effective list starts again at its first command. Check argv is preserved and executed from the Git root without shell expansion, pipes, redirection, globbing, or command substitution. Checks run with the current user's permissions.
 
-### Run history and recovery
+## Trust and non-interactive use
 
-A successful start prints the Run ID immediately, before agents are called:
+Project trust is approval for one canonical Git root and the SHA-256 of the exact `diffmill.yaml` bytes. Comments and whitespace changes therefore require new approval; another repository root never inherits trust. Trust records are private files under `os.UserConfigDir()/diffmill/trust/`, outside the repository, and contain no YAML or check commands.
+
+The first interactive run shows the project path, config path, hash, resolved roles and models, limits, and safely quoted project commands. Empty input, `N`, EOF, cancellation, a non-TTY, or a changed file after the prompt refuses trust. The displayed commands are not sandboxed: trust is not a security boundary and does not protect against arbitrary code in selected agents or checks. Review the file and commands before confirming.
+
+Pi, Orca, CI, and other non-interactive callers must not wait for a prompt. If the file is new or changed, the run fails with an instruction to review `diffmill.yaml`, confirm it from an interactive terminal, and retry the original command. There is no `--yes`, `--trust-all`, or environment-variable bypass.
+
+To remove one trust record, determine the canonical repository root and SHA-256 the root path as UTF-8. The record is the hexadecimal SHA-256 of that root plus `.json` under `os.UserConfigDir()/diffmill/trust/`; remove only that file. This affects trust only, not the project YAML or run history.
+
+## Run history and recovery
+
+Every production run gets a Run ID and is stored under `.diffmill/`. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
+
+To resume a non-terminal M4 run, repeat only the original additional CLI checks, in their original order:
+
+```sh
+diffmill resume <run-id> --check 'go test ./...'
+```
+
+Project checks are restored from the unchanged, trusted project file. The saved models, providers, timeout, and budget are used even if global settings changed later. A changed, removed, or newly appearing project file refuses recovery, regardless of new trust. A changed, reordered, or additional CLI check list is refused. `--continue-partial` remains an explicit acknowledgement for an unfinished writing stage and does not bypass M3 safety checks.
+
+Runs created before M4 remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
+
+## Commands and help
 
 ```text
-run: 01J...
+diffmill init
+diffmill run feature <task> [--planner PROVIDER] [--developer PROVIDER] [--reviewer PROVIDER]
+    [--planner-model MODEL] [--developer-model MODEL] [--reviewer-model MODEL]
+    [--check 'command [args...]']...
+diffmill status [run-id]
+diffmill logs <run-id> [--attempt N]
+diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 
-Use that ID from any directory inside the same worktree:
+Run `diffmill --help` for the same supported syntax. `doctor` reports executable availability only. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
 
-```sh
-diffmill status
-diffmill status <run-id>
-diffmill logs <run-id>
-diffmill logs <run-id> --attempt 2
-```
+## Architecture and M5 boundary
 
-To continue a non-terminal run, repeat the original checks in their original order. Diffmill executes only the commands supplied to this invocation:
+The Engine does not read YAML, user files, environment variables, or provider settings. The composition root loads and validates configuration, checks trust, resolves settings, and supplies ready dependencies. Adapters translate the selected model into their provider protocol. SQLite stores effective run configuration but is not the source of project trust.
 
-```sh
-diffmill resume <run-id> \
-  --check 'go test ./...' \
-  --check 'go vet ./...'
-```
+M4 does not add arbitrary workflows, parallel roles, a model catalog, credential management, sandboxing, automatic rollback, commits, publication, or proof that a pre-existing failing check is not a regression. That evidence remains an M5 concern; M4 preserves the strict M1–M3 acceptance and recovery guarantees instead of weakening them.
 
-If the original run had no checks, omit `--check`. A changed, reordered, or additional check list is refused. Recovery also stops safely when another run holds the workspace lock, HEAD/branch/index or baseline changed, required SQLite or artifacts are missing or corrupted, or the worktree has an unexpected diff. Diffmill does not reset, stash, clean, or roll back user files in these cases.
-
-## Roles and safety boundaries
-
-Planner and Reviewer receive read-only provider modes or tool allowlists. Developer receives the provider-specific tools needed to read and edit files and run commands. Codex uses `read-only` for planning/review and `workspace-write` for development; OpenCode uses its `plan` and `build` agents; Oh My Pi uses explicit read-only or write tool lists. These controls are enforced by the provider invocations where supported and described in role prompts; they are not a full operating-system sandbox. Diffmill does not provide complete filesystem, network, credential, or resource isolation. Do not run agents in an untrusted repository or with credentials you would not expose to the selected provider.
-
-Every Plan, Implement, Fix, and Review call starts a new session. Diffmill passes the task and current workflow context explicitly, including the approved plan, current full diff, bounded check diagnostics, or current review findings as appropriate. Agents are instructed not to change Git history or publish changes. Diffmill checks HEAD, branch and index at stage boundaries, not continuously. It decides acceptance independently and preserves partial working-copy changes.
-
-A normal `resume` continues from a confirmed checkpoint and skips confirmed work. If an `implement` or `fix` invocation was interrupted before its snapshot was confirmed, Diffmill refuses to call the Developer unless you explicitly acknowledge the risk:
-
-```sh
-diffmill resume <run-id> --continue-partial \
-  --check 'go test ./...'
-```
-
-This flag is only for that unfinished writing stage. It does not bypass baseline, branch, index, storage, budget, or unexpected-diff checks. The Developer receives the original task and plan plus the current diff, including an explicit indication when the diff is empty. The continuation uses a new provider process, not a restored provider session, and does not consume another fix budget entry.
-
-M3 trusts the local Git worktree and the operating system's file permissions. It is not a sandbox, encryption layer, or protection against another process running with the same user's permissions. Do not use it as isolation for untrusted code or repositories.
-
-Examples:
-
-`--continue-partial` is an explicit user acknowledgement. An interrupted provider may already have made external changes—such as network requests, generated files, or other tool effects—that Diffmill cannot undo or prove absent. Review the worktree and provider context before allowing continuation; the flag does not guarantee that repeating the unfinished request is side-effect-free.
-
-- After a partial `implement`, first run `diffmill resume <run-id>` to inspect the refusal, then repeat the original checks with `--continue-partial`.
-- After an interrupted `fix`, use `diffmill resume <run-id> --continue-partial` with the original checks. The same fix number and findings are restored; the fix budget is not charged twice.
-- If the process stopped between checks, use ordinary `resume` with the original ordered checks. Confirmed checks are skipped and recovery starts at the next check.
-
-## Timeouts and interruption
-
-Each provider invocation has independent production limits:
-
-- **Call deadline:** 15 minutes for the whole invocation, regardless of progress.
-- **Inactivity timeout:** 2 minutes without confirmed provider progress while no tool is active.
-- **Active-tool timeout:** 10 minutes per active tool; output from a tool does not extend this deadline.
-- The process-tree termination grace period is 3 seconds after cancellation or timeout.
-
-Provider progress and tool lifecycle events drive the watchdog. A quiet active tool is allowed until its active-tool deadline; a continuously progressing invocation still stops at the call deadline. Ctrl-C is propagated through the workflow, stops the managed process tree on macOS and Linux, preserves partial changes, and reports `interrupted` (exit 130). Timeouts and technical failures report `failed`. Detached descendants discovered as part of the managed process tree are terminated with SIGTERM followed by bounded SIGKILL escalation where necessary.
-
-## Local storage and retention
-
-M3 stores recovery data at the worktree root, even when Diffmill is launched from a nested directory:
-
-```text
-.diffmill/
-  state.db
-  workspace.lock
-  runs/<run-id>/
-    plan.json
-    attempts/<attempt>/
-      snapshot.json
-      changes.patch
-      events.jsonl
-```
-
-Diffmill adds `/.diffmill/` to the repository's local Git exclude file when needed; it does not modify a tracked `.gitignore`. Storage directories are `0700` and files are `0600`. A non-blocking exclusive lock prevents concurrent `run` and `resume` operations for one worktree, while read-only `status` and `logs` remain available. Completed runs are retained for seven days by default and cleaned under the workspace lock. Active, interrupted, and potentially recoverable runs are not automatically deleted.
-
-## Architecture
-
-The code uses Clean Lite with Hexagonal boundaries:
-
-- `internal/domain` contains pure states, verdicts, and acceptance policies.
-- `internal/engine` owns workflow orchestration, snapshot checks, bounded fixes, and the ports it consumes.
-- `internal/cli` parses providers and shell-free checks and renders safe reports.
-- `internal/adapters/git` provides Git baseline, verification, immutable snapshots, diff, and changed-path operations at the canonical repository root.
-- `internal/adapters/process` provides shell-free process execution, stdin/stdout/stderr handling, process-tree supervision, watchdogs, and the real Checker.
-- `internal/adapters/prompts` provides shared role prompts.
-- `internal/adapters/{pi,claude,codex,omp,opencode}` translate provider-specific protocols into the same three Engine role ports.
-- `cmd/diffmill` is the composition root that selects providers and wires production dependencies.
-
-Dependencies point inward: domain has no internal dependencies; engine depends on domain; CLI depends on engine/domain; adapters implement engine ports; the composition root assembles them. Engine does not import CLI or concrete adapters.
+The root `docs/` tree is local planning documentation. Builds and tests do not depend on it.
 
 ## Build and check
 
-Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens. The checked scenarios include mixed provider role combinations, fresh sessions, ordered checks and fixes, unverified runs, protocol and terminal errors, recovery events, timeout/cancellation and process-tree cleanup, nested repository directories, Unicode and spaced arguments, snapshot protection, and safe user-facing reports.
+Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens.
 
 ```sh
-make check build
-go test -race ./...
-go test ./cmd/diffmill -run TestFeatureFixesThenApproves -v
-bin/diffmill --help
-bin/diffmill --version
-bin/diffmill doctor
+make check-docs
+make check
+go test -count=1 ./...
+make build
 ```
-
-`doctor` only checks executable availability on `PATH`; it never starts agents, checks authorization, or consumes tokens. Missing provider tools are reported without launching a workflow.
-
-## M3 boundary and future work
-
-M3 provides local SQLite-backed run history, private plan and snapshot artifacts, safe `status`/`logs`/`resume`, checkpoint recovery, explicit partial-stage continuation, bounded fixes, and the M2 provider and workflow guarantees. It does not provide YAML configuration, model or credential configuration, automatic provider fallback, parallel roles, automatic check discovery, a full sandbox, encryption, Windows support, background services, remote storage, native agent-session restoration, automatic rollback, automatic commits, or publication. M3 also does not claim a proof of non-regression; that evidence remains a future M5 concern. YAML and related configuration work remains future M4.
-
-The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result. A planner must declare outputs as tracked results or local materials. Before development, Diffmill rejects ignored, untracked paths declared as required Git results, and rejects local materials that are tracked or not ignored. Each required file must appear in the final diff. A local note or an unrelated change cannot substitute for a required file. Diffmill does not force-add files, commit changes, or override ignore rules to satisfy a plan.
