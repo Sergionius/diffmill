@@ -28,6 +28,21 @@ var redirectedEnvPrefixes = []string{
 
 type Workspace struct{}
 
+// Root returns the canonical root of the current Git working copy without
+// inspecting or requiring a clean worktree. It is intended for composition
+// of repository-wide services such as the persistent Diffmill store.
+func (Workspace) Root(ctx context.Context, dir string) (string, error) {
+	root, err := repositoryRoot(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("cannot canonicalize repository root: %w", err)
+	}
+	return canonical, nil
+}
+
 func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, error) {
 	root, err := repositoryRoot(ctx, dir)
 	if err != nil {
