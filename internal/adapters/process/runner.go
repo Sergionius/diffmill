@@ -154,6 +154,10 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 	defer stopWatchdog()
 	cmd := exec.Command(req.Executable, req.Args...)
 	cmd.Dir = req.Dir
+	// Do not let inherited Git environment variables redirect a check or an
+	// agent away from the explicit working directory. Git itself is still free
+	// to use ordinary inherited environment such as PATH and locale.
+	cmd.Env = sanitizedEnvironment(os.Environ())
 	configureProcessTree(cmd)
 
 	var stdin io.WriteCloser
@@ -340,6 +344,39 @@ func readStdout(r io.Reader, dst *strings.Builder, maxOutput, maxRecord int, cal
 			return fmt.Errorf("read stdout: %w", err)
 		}
 	}
+}
+
+var redirectedGitEnvPrefixes = []string{
+	"GIT_DIR=",
+	"GIT_WORK_TREE=",
+	"GIT_INDEX_FILE=",
+	"GIT_COMMON_DIR=",
+	"GIT_OBJECT_DIRECTORY=",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES=",
+	"GIT_CONFIG=",
+	"GIT_CONFIG_SYSTEM=",
+	"GIT_CONFIG_GLOBAL=",
+	"GIT_CONFIG_COUNT=",
+	"GIT_CONFIG_KEY_",
+	"GIT_CONFIG_VALUE_",
+	"GIT_CONFIG_PARAMETERS=",
+}
+
+func sanitizedEnvironment(environment []string) []string {
+	result := make([]string, 0, len(environment))
+	for _, value := range environment {
+		redirected := false
+		for _, prefix := range redirectedGitEnvPrefixes {
+			if strings.HasPrefix(value, prefix) {
+				redirected = true
+				break
+			}
+		}
+		if !redirected {
+			result = append(result, value)
+		}
+	}
+	return result
 }
 
 func readOutput(r io.Reader, dst *strings.Builder, max int) error {

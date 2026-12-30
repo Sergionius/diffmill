@@ -28,6 +28,21 @@ func TestProcessHelper(t *testing.T) {
 		data, _ := io.ReadAll(os.Stdin)
 		fmt.Printf("args=%s input=%s\n", strings.Join(os.Args[idx+2:], "|"), string(data))
 		fmt.Fprintln(os.Stderr, "stderr-unicode: ё")
+	case "fail":
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprintln(os.Stdout, "stdout failure")
+		fmt.Fprintln(os.Stderr, "stderr failure")
+		os.Exit(7)
+	case "env":
+		time.Sleep(50 * time.Millisecond)
+		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL", "DIFFMILL_TEST_ENV"} {
+			if value, ok := os.LookupEnv(name); ok {
+				fmt.Printf("%s=%s\n", name, value)
+			}
+		}
+	case "literal":
+		time.Sleep(50 * time.Millisecond)
+		fmt.Println(strings.Join(os.Args[idx+2:], "|"))
 	case "large":
 		fmt.Print(strings.Repeat("x", 100_000))
 	case "early":
@@ -36,6 +51,7 @@ func TestProcessHelper(t *testing.T) {
 		data, _ := io.ReadAll(os.Stdin)
 		fmt.Printf("received=%s\n", data)
 	case "cwd":
+		time.Sleep(50 * time.Millisecond)
 		wd, _ := os.Getwd()
 		fmt.Println(wd)
 	case "slow":
@@ -192,6 +208,26 @@ func TestRunnerWatchdogStopsSilentAgentAndUsesOverallDeadline(t *testing.T) {
 	close(stopEvents)
 	if !errors.Is(result.TechnicalError, ErrCallTimeout) {
 		t.Fatalf("progressing agent result=%+v", result)
+	}
+}
+
+func TestRunStripsGitRedirectEnvironment(t *testing.T) {
+	for name, value := range map[string]string{
+		"GIT_DIR": "outside.git", "GIT_WORK_TREE": "outside", "GIT_INDEX_FILE": "outside.index", "GIT_CONFIG_GLOBAL": "outside.config", "DIFFMILL_TEST_ENV": "kept",
+	} {
+		t.Setenv(name, value)
+	}
+	result := runHelper(context.Background(), Request{Executable: os.Args[0], Args: []string{"env"}})
+	if result.TechnicalError != nil {
+		t.Fatalf("result: %+v", result)
+	}
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL"} {
+		if strings.Contains(result.Stdout, name+"=") {
+			t.Fatalf("redirecting variable leaked to child: %q", result.Stdout)
+		}
+	}
+	if !strings.Contains(result.Stdout, "DIFFMILL_TEST_ENV=kept") {
+		t.Fatalf("ordinary environment was not preserved: %q", result.Stdout)
 	}
 }
 
