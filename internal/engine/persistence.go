@@ -57,7 +57,8 @@ func (s *runState) checkpoint(next NextAction, outcome WorkflowOutcome) Checkpoi
 		PlannedOutput:    append([]PlannedOutput(nil), s.outputs...),
 		PreviousSnapshot: s.expected, CurrentSnapshot: s.expected,
 		Attempt: LogicalAttempt(s.fixes + 1), FixesUsed: FixNumber(s.fixes),
-		NextAction: next, Outcome: outcome, ContractVersion: ContractVersion,
+		ConfirmedChecks: append([]PersistedCheckResult(nil), s.confirmedChecks...),
+		NextAction:      next, Outcome: outcome, ContractVersion: ContractVersion,
 	}
 }
 

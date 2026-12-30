@@ -46,6 +46,28 @@ type Options struct {
 // are parsed as command lines without shell interpretation.
 func ParseOptions(args []string) (Options, error) {
 	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude}
+	if len(args) >= 1 && (args[0] == "resume") {
+		opts.Command = "resume"
+		if len(args) < 2 {
+			return Options{}, fmt.Errorf("resume requires a run ID")
+		}
+		opts.RunID = engine.RunID(args[1])
+		if !opts.RunID.Valid() {
+			return Options{}, fmt.Errorf("invalid run ID")
+		}
+		for i := 2; i < len(args); i++ {
+			if args[i] != "--check" || i+1 >= len(args) {
+				return Options{}, fmt.Errorf("expected --check <command>")
+			}
+			argv, err := parseCommandLine(args[i+1])
+			if err != nil {
+				return Options{}, fmt.Errorf("--check: %w", err)
+			}
+			opts.Checks = append(opts.Checks, engine.CheckSpec{Name: argv[0], Argv: argv})
+			i++
+		}
+		return opts, nil
+	}
 	if len(args) >= 1 && (args[0] == "status" || args[0] == "logs") {
 		opts.Command = args[0]
 		if args[0] == "status" {

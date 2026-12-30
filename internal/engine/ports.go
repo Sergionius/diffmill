@@ -86,6 +86,17 @@ type RunPersistence interface {
 	History(context.Context, RunID) ([]StageHistoryEntry, error)
 }
 
+// ResumePersistence exposes immutable run metadata without widening the
+// persistence port required by lightweight M2 fakes.
+type ResumePersistence interface {
+	RunPersistence
+	LoadRun(context.Context, RunID) (RunConfig, Baseline, error)
+}
+
+type ResumeArtifactStore interface {
+	LoadAttempt(context.Context, RunID, LogicalAttempt) (AttemptArtifact, error)
+}
+
 type Dependencies struct {
 	Planner   Planner
 	Developer Developer

@@ -106,7 +106,7 @@ func (s *SQLiteStore) LoadCheckpoint(ctx context.Context, runID engine.RunID) (e
 	var data string
 	err := s.db.QueryRowContext(ctx, `SELECT c.checkpoint_json FROM checkpoints c JOIN stages s ON s.run_id = c.run_id AND s.invocation_id = c.invocation_id WHERE c.run_id = ? AND s.status = ? ORDER BY s.started_at DESC, s.invocation_id DESC LIMIT 1`, string(runID), string(engine.InvocationConfirmed)).Scan(&data)
 	if err == sql.ErrNoRows {
-		return engine.Checkpoint{}, ErrNotFound
+		return engine.Checkpoint{}, engine.ErrCheckpointNotFound
 	}
 	if err != nil {
 		return engine.Checkpoint{}, fmt.Errorf("load checkpoint: %w", err)

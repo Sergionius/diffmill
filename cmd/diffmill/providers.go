@@ -74,21 +74,60 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		}
 		return cli.Dependencies{History: resources.store}, resources.close, nil
 	}
-	paths, err := selectedProviderPaths(options)
+	providerOptions := options
+	var resources *productionStorage
+	var err error
+	if options.Command == "resume" {
+		resources, err = openProductionStorage(ctx, workdir)
+		if err != nil {
+			return cli.Dependencies{}, nil, err
+		}
+		config, _, loadErr := resources.store.LoadRun(ctx, options.RunID)
+		if loadErr != nil {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, loadErr
+		}
+		providerOptions.Planner = cli.Provider(config.Planner)
+		providerOptions.Developer = cli.Provider(config.Developer)
+		providerOptions.Reviewer = cli.Provider(config.Reviewer)
+		if _, ok := providerRegistry[providerOptions.Planner]; !ok {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, fmt.Errorf("unknown planner provider %q", config.Planner)
+		}
+		if _, ok := providerRegistry[providerOptions.Developer]; !ok {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, fmt.Errorf("unknown developer provider %q", config.Developer)
+		}
+		if _, ok := providerRegistry[providerOptions.Reviewer]; !ok {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, fmt.Errorf("unknown reviewer provider %q", config.Reviewer)
+		}
+	}
+	paths, err := selectedProviderPaths(providerOptions)
 	if err != nil {
+		if resources != nil {
+			_ = resources.close()
+		}
 		return cli.Dependencies{}, nil, err
 	}
-	resources, err := openProductionStorage(ctx, workdir)
-	if err != nil {
-		return cli.Dependencies{}, nil, err
+	if resources == nil {
+		resources, err = openProductionStorage(ctx, workdir)
+		if err != nil {
+			return cli.Dependencies{}, nil, err
+		}
 	}
-	deps := assembleProviderDependencies(options, paths, resources.store)
-	config, err := engine.NewRunConfig(options.Task, string(options.Planner), string(options.Developer), string(options.Reviewer), domain.DefaultPolicy().Budget(), options.Checks)
-	if err != nil {
-		_ = resources.close()
-		return cli.Dependencies{}, nil, err
+	deps := assembleProviderDependencies(providerOptions, paths, resources.store)
+	if options.Command == "resume" {
+		config, _, _ := resources.store.LoadRun(ctx, options.RunID)
+		deps.RunConfig = config
+	} else {
+		config, err := engine.NewRunConfig(options.Task, string(options.Planner), string(options.Developer), string(options.Reviewer), domain.DefaultPolicy().Budget(), options.Checks)
+		if err != nil {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, err
+		}
+		deps.RunConfig = config
 	}
-	deps.RunConfig = config
 	return deps, resources.close, nil
 }
 

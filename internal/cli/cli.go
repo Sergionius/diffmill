@@ -69,6 +69,10 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	if options.Command == "logs" {
 		return runLogs(ctx, options, out, deps)
 	}
+	if options.Command == "resume" {
+		deps.Checks = options.Checks
+		return runResume(ctx, options, workdir, out, errOut, deps)
+	}
 	if options.Checks != nil {
 		deps.Checks = options.Checks
 	}
@@ -87,6 +91,7 @@ Usage:
   diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
   diffmill status [run-id]
   diffmill logs <run-id> [--attempt N]
+  diffmill resume <run-id> [--check 'command [args...]']...
       [--developer pi|claude|codex|omp|opencode]
       [--reviewer pi|claude|codex|omp|opencode]
       [--check 'command [args...]']...

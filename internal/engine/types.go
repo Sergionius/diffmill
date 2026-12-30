@@ -203,6 +203,10 @@ type Result struct {
 // safe report reasons instead of forwarding raw infrastructure error text
 // to the user report.
 var (
+	// ErrCheckpointNotFound means a durable run exists but has no confirmed
+	// checkpoint yet; resume may safely repeat the unfinished non-writing step.
+	ErrCheckpointNotFound = errors.New("checkpoint not found")
+
 	// Neutral timeout errors let adapters translate process watchdog causes
 	// without importing the process adapter into Engine.
 	ErrCallTimeout       = errors.New("call timeout")
