@@ -167,10 +167,24 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 			return terminalError(ctx, err, "cannot inspect planned outputs"), true
 		}
 	}
-	for _, status := range statuses {
-		if status.Ignored && !status.Tracked && outputKind(outputs, status.Path) == TrackedResult {
+	if hasOutputStatus && len(statuses) != len(outputs) {
+		s.history[len(s.history)-1].Failed = true
+		return terminalError(ctx, nil, "cannot inspect planned outputs"), true
+	}
+	for i, status := range statuses {
+		local := status.Ignored && !status.Tracked
+		switch {
+		case status.Path != outputs[i].Path:
 			s.history[len(s.history)-1].Failed = true
-			return terminalError(ctx, ErrOutputConflict, "invalid plan outputs"), true
+			return terminalError(ctx, nil, "cannot inspect planned outputs"), true
+		case local && outputs[i].Kind == TrackedResult:
+			err = ErrOutputConflict
+		case !local && outputs[i].Kind == LocalMaterial:
+			err = ErrLocalOutput
+		}
+		if err != nil {
+			s.history[len(s.history)-1].Failed = true
+			return terminalError(ctx, err, "invalid plan outputs"), true
 		}
 	}
 	s.plan, s.outputs = planText, outputs
@@ -222,6 +236,12 @@ func (s *runState) captureAttempt(ctx context.Context) (Comparison, Result, bool
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(comparison.Diff) == "" {
 		stage.Failed = true
 		return Comparison{}, terminalError(ctx, err, "diff failed"), true
+	}
+	for _, path := range comparison.ChangedPaths {
+		if outputKind(s.outputs, path) == LocalMaterial {
+			stage.Failed = true
+			return Comparison{}, terminalError(ctx, ErrLocalOutput, "invalid plan outputs"), true
+		}
 	}
 	if s.fixes > 0 && expected.ID == s.expected.ID {
 		return Comparison{}, Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix made no changes"}, true
@@ -334,6 +354,9 @@ func (s *runState) finalizeResult(ctx context.Context, expected Snapshot, compar
 	if state == domain.Failed || ctx.Err() != nil {
 		record.Failed, record.Review = true, nil
 		return terminalError(ctx, nil, "workspace changed unexpectedly")
+	}
+	if len(s.outputs) > 0 && !requiredOutputsPresent(s.outputs, comparison.ChangedPaths) {
+		return Result{State: domain.Rejected, Diff: comparison.Diff, Review: &review, Reason: "required tracked changes missing"}
 	}
 	return Result{State: state, Diff: comparison.Diff, Review: &review}
 }
@@ -492,11 +515,30 @@ func safeFailure(err error, fallback string) string {
 		return ErrDirtyWorkspace.Error()
 	case errors.Is(err, ErrBinaryChange):
 		return ErrBinaryChange.Error()
+	case errors.Is(err, ErrLocalOutput):
+		return ErrLocalOutput.Error()
 	case errors.Is(err, ErrOutputConflict):
 		return ErrOutputConflict.Error()
 	default:
 		return fallback
 	}
+}
+
+func requiredOutputsPresent(outputs []PlannedOutput, paths []string) bool {
+	changed := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		changed[path] = true
+	}
+	required := false
+	for _, output := range outputs {
+		if output.Kind == TrackedResult {
+			required = true
+			if !changed[output.Path] {
+				return false
+			}
+		}
+	}
+	return required
 }
 
 func outputPaths(outputs []PlannedOutput) []string {
@@ -527,8 +569,8 @@ func validatePlannedOutputs(outputs []PlannedOutput, root string) ([]PlannedOutp
 	seen := make(map[string]struct{}, len(outputs))
 	validated := make([]PlannedOutput, 0, len(outputs))
 	for _, output := range outputs {
-		path := strings.TrimSpace(output.Path)
-		if path == "" || filepath.IsAbs(path) || filepath.Clean(path) != path || path == "." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || path == ".." {
+		path := output.Path
+		if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) || path == ".git" || strings.HasPrefix(path, ".git/") || filepath.IsAbs(path) || filepath.Clean(path) != path || path == "." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || path == ".." {
 			return nil, errors.New("plan outputs are invalid")
 		}
 		full, err := filepath.Abs(filepath.Join(canonical, filepath.FromSlash(path)))

@@ -9,6 +9,9 @@ import (
 
 func TestStreamSuccessAndToolLifecycle(t *testing.T) {
 	s := newStream(make(chan process.ActivityEvent, 8))
+	if err := s.record([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"intermediate"}]}}`)); err != nil {
+		t.Fatal(err)
+	}
 	for _, line := range strings.Split(strings.TrimSpace(string(mustFixture(t))), "\n") {
 		if err := s.record([]byte(line)); err != nil {
 			t.Fatal(err)

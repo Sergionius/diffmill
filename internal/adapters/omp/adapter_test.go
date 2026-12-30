@@ -15,7 +15,7 @@ import (
 func ompScript(t *testing.T, events string, exit string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-omp")
-	contents := "#!/bin/sh\ncat <<'EVENTS'\n" + events + "\nEVENTS\n" + exit + "\n"
+	contents := "#!/bin/sh\nIFS= read -r request || exit 8\n[ -n \"$request\" ] || exit 9\ncat <<'EVENTS'\n" + events + "\nEVENTS\n" + exit + "\n"
 	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func ompScript(t *testing.T, events string, exit string) string {
 }
 
 func ompRunner() process.Runner {
-	return process.NewRunner(process.TimeoutPolicy{CallTimeout: time.Second, GracePeriod: 10 * time.Millisecond})
+	return process.NewRunner(process.TimeoutPolicy{CallTimeout: 5 * time.Second, GracePeriod: 10 * time.Millisecond})
 }
 
 func TestAdapterAllRolesAndDeveloperPhases(t *testing.T) {

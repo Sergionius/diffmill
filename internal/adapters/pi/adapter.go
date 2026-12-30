@@ -97,17 +97,9 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	command = append(command, '\n')
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStream(id, activity)
-	type parsedResult struct {
-		text string
-		err  error
-	}
-	parsedDone := make(chan parsedResult, 1)
-	var finishOnce sync.Once
-	finish := func() {
-		finishOnce.Do(func() {
-			parsedDone <- parsedResult{text: parsed.final, err: parsed.validate()}
-		})
-	}
+	// Only the stdout worker owns parsed. Validate after both workers join.
+	settled := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(settled) })
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
 		Args: []string{
@@ -126,11 +118,10 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 					return fmt.Errorf("write Pi prompt: %w", err)
 				}
 				select {
-				case result := <-parsedDone:
-					return result.err
+				case <-settled:
 				case <-runCtx.Done():
-					return runCtx.Err()
 				}
+				return nil
 			},
 		},
 		StdoutRecord: func(line []byte) error {
@@ -138,7 +129,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 			if err != nil {
 				return err
 			}
-			if parsed.terminal != nil || parsed.settled {
+			if parsed.settled {
 				finish()
 			}
 			return nil
@@ -146,33 +137,23 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	})
 	close(activity)
 	if result.TechnicalError != nil {
-		// A normally exited child can cancel the kept-open stdin worker while
-		// its final protocol checks are still being assembled. Preserve the
-		// protocol diagnosis in that narrow case; external cancellation remains
-		// a technical process failure.
-		if ctx.Err() == nil && strings.Contains(result.TechnicalError.Error(), "stdin callback: context canceled") {
-			if protocolErr := parsed.validate(); protocolErr != nil {
-				return "", protocolErr
-			}
+		switch {
+		case errors.Is(result.TechnicalError, process.ErrCallTimeout):
+			return "", engine.ErrCallTimeout
+		case errors.Is(result.TechnicalError, process.ErrInactivityTimeout):
+			return "", engine.ErrInactivityTimeout
+		case errors.Is(result.TechnicalError, process.ErrActiveToolTimeout):
+			return "", engine.ErrActiveToolTimeout
 		}
 		return "", fmt.Errorf("Pi process: %w", result.TechnicalError)
 	}
 	if result.ExitKind != process.ExitNormal || result.ExitCode != 0 {
 		return "", fmt.Errorf("Pi process ended with %s (exit %d)", piExitKind(result.ExitKind), result.ExitCode)
 	}
-	select {
-	case parsedResult := <-parsedDone:
-		if parsedResult.err != nil {
-			return "", parsedResult.err
-		}
-		return parsedResult.text, nil
-	default:
-		// Run has joined stdout, so this fallback is no longer concurrent.
-		if err := parsed.validate(); err != nil {
-			return "", err
-		}
-		return parsed.final, nil
+	if err := parsed.validate(); err != nil {
+		return "", err
 	}
+	return parsed.final, nil
 }
 
 func requestID() (string, error) {

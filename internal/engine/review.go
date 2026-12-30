@@ -33,7 +33,7 @@ func parseReview(raw string) (domain.Review, error) {
 	// invisible to the struct decoder (it keeps the last duplicate and
 	// matches names case-insensitively), so the top-level object is
 	// inspected token by token before it is decoded.
-	if err := validateObjectFields(data); err != nil {
+	if err := validateObjectFields(data, verdictField, findingsField); err != nil {
 		return domain.Review{}, fmt.Errorf("invalid review: %w", err)
 	}
 	var wire struct {
@@ -69,7 +69,7 @@ func parseReview(raw string) (domain.Review, error) {
 // same value. Conflicting duplicate verdicts therefore cannot survive in
 // any order — the decision is made from the collected key counts before
 // any field value is decoded.
-func validateObjectFields(data []byte) error {
+func validateObjectFields(data []byte, first, second string) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	tok, err := decoder.Token()
 	if err != nil {
@@ -88,7 +88,7 @@ func validateObjectFields(data []byte) error {
 		if !ok {
 			return fmt.Errorf("expected a field name")
 		}
-		if key != verdictField && key != findingsField {
+		if key != first && key != second {
 			return fmt.Errorf("unknown field %q", key)
 		}
 		seen[key]++
@@ -99,7 +99,7 @@ func validateObjectFields(data []byte) error {
 	if _, err := decoder.Token(); err != nil { // closing '}'
 		return err
 	}
-	for _, field := range []string{verdictField, findingsField} {
+	for _, field := range []string{first, second} {
 		if seen[field] > 1 {
 			return fmt.Errorf("duplicate field %q", field)
 		}

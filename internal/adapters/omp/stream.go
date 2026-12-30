@@ -54,7 +54,7 @@ func (s *stream) record(line []byte) error {
 	case "agent_end":
 		yielded, hasYielded := event["yielded"].(bool)
 		terminal, hasTerminal := event["isTerminal"].(bool)
-		if (hasYielded && yielded) || (!hasYielded && (!hasTerminal || terminal)) {
+		if (hasTerminal && terminal) || (!hasTerminal && hasYielded && yielded) {
 			s.agentDone = true
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
@@ -86,7 +86,12 @@ func (s *stream) recordMessage(value any) error {
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	}
 	stopReason, _ := message["stopReason"].(string)
-	if stopReason == "error" || stopReason == "aborted" {
+	s.final.Reset()
+	s.assistant, s.messageDone = false, false
+	if stopReason == "toolUse" {
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	}
+	if stopReason != "stop" && stopReason != "completed" {
 		s.terminal = fmt.Errorf("Oh My Pi assistant message ended with %s", stopReason)
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	}

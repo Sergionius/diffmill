@@ -22,14 +22,14 @@ printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 printf '%s\n' '{"type":"agent_start"}'
 if printf '%s' "$request" | grep -q 'Diffmill Planner'; then result='{"plan":"result","outputs":[{"path":"result.txt","kind":"tracked"}]}' ; else result='result'; fi
 escaped=$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')
-printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
 printf '%s\n' '{"type":"agent_settled"}'
 IFS= read -r ignored || :
 `
 	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runner := process.NewRunner(process.TimeoutPolicy{CallTimeout: time.Second, InactivityTimeout: 0, ActiveToolTimeout: 0, GracePeriod: 10 * time.Millisecond})
+	runner := process.NewRunner(process.TimeoutPolicy{CallTimeout: 5 * time.Second, InactivityTimeout: 0, ActiveToolTimeout: 0, GracePeriod: 10 * time.Millisecond})
 	adapter := New(script, runner)
 	ctx := context.Background()
 	plan, err := adapter.Plan(ctx, engine.PlanRequest{Task: "task", Workdir: dir})
@@ -61,12 +61,12 @@ func TestAdapterRejectsProtocolWithoutSettled(t *testing.T) {
 IFS= read -r request
 id=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"result"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"result"}]}}'
 `
 	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runner := process.NewRunner(process.TimeoutPolicy{CallTimeout: 300 * time.Millisecond, InactivityTimeout: 0, ActiveToolTimeout: 0, GracePeriod: 10 * time.Millisecond})
+	runner := process.NewRunner(process.TimeoutPolicy{CallTimeout: 5 * time.Second, InactivityTimeout: 0, ActiveToolTimeout: 0, GracePeriod: 10 * time.Millisecond})
 	_, err := New(script, runner).Plan(context.Background(), engine.PlanRequest{Task: "task", Workdir: dir})
 	if err == nil || !strings.Contains(err.Error(), "settled") {
 		t.Fatalf("error=%v, want missing settled", err)

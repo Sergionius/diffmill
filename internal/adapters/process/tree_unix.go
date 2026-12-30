@@ -108,7 +108,7 @@ func (t *processTree) belongs(p processIdentity, rows map[int]processIdentity) b
 		}
 		// A setsid child has a new session. Once it is observed, retain the
 		// session identity even after it is reparented to init/launchd.
-		if parent.sid != 0 && p.sid == parent.sid && parent.sid != rows[t.leader].sid {
+		if parent.sid != 0 && p.sid == parent.sid && parent.sid != t.known[t.leader].sid {
 			return true
 		}
 	}
@@ -171,6 +171,11 @@ func (t *processTree) stopProcessesOnce() error {
 	t.once.Do(func() {
 		close(t.stop)
 		<-t.done
+		// Normal short-lived commands leave no process group. Do not spend
+		// a full termination grace period on every successful invocation.
+		if len(t.known) == 1 && t.pgid > 0 && errors.Is(syscall.Kill(-t.pgid, 0), syscall.ESRCH) {
+			return
+		}
 		err = t.stopProcesses(true)
 	})
 	return err

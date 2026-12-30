@@ -64,6 +64,18 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 	}
 }
 
+func TestProductionFailedPiReviewCannotApprove(t *testing.T) {
+	dir := newProductionRepository(t)
+	bin, _ := newProviderDoubles(t, "broken-review")
+	withPath(t, bin)
+	t.Chdir(dir)
+	var out, stderr bytes.Buffer
+	code := runContext(context.Background(), []string{"run", "feature", "change", "--reviewer", "pi", "--check", "fake-check"}, &out, &stderr)
+	if code != 1 || !strings.Contains(out.String(), "reason: review failed") {
+		t.Fatalf("exit=%d out=%q stderr=%q", code, out.String(), stderr.String())
+	}
+}
+
 func TestProductionProviderDoublesUseFreshCalls(t *testing.T) {
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "accept")
@@ -107,7 +119,7 @@ func TestProductionRejectsIgnoredTrackedOutputBeforeWriting(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
 	code := runContext(context.Background(), []string{"run", "feature", "conflict", "--planner", "pi", "--developer", "pi", "--reviewer", "pi"}, &out, &errOut)
-	if code != 1 || !strings.Contains(out.String(), "state: failed") {
+	if code != 1 || !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "conflicts with Git ignore rules") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if strings.Contains(string(mustProductionRead(t, log)), "Implementer") || string(mustProductionRead(t, filepath.Join(dir, "greeting.txt"))) != "hello\n" {
@@ -223,22 +235,16 @@ if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then
   if [ "$FAKE_MODE" = local ]; then mkdir -p docs; printf 'local\n' > docs/notes.md; fi
 fi
 if printf '%s' "$line" | grep -q 'Diffmill Planner'; then
-  if [ "$FAKE_MODE" = conflict ]; then plan='{"plan":"plan","outputs":[{"path":"docs/result.md","kind":"tracked"}]}' ; elif [ "$FAKE_MODE" = local ]; then plan='{"plan":"plan","outputs":[{"path":"docs/notes.md","kind":"local"}]}' ; else plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; fi
+  if [ "$FAKE_MODE" = conflict ]; then plan='{"plan":"plan","outputs":[{"path":"docs/result.md","kind":"tracked"}]}' ; elif [ "$FAKE_MODE" = local ]; then plan='{"plan":"plan","outputs":[{"path":"docs/notes.md","kind":"local"},{"path":"greeting.txt","kind":"tracked"}]}' ; else plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; fi
 else plan='plan'; fi
 escaped=$(printf '%s' "$plan" | sed 's/\\/\\\\/g; s/"/\\"/g')
-printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
+stop=stop
 if printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then
-  if [ "$FAKE_MODE" = budget ]; then
-    n=$(grep -c 'Diffmill Reviewer' "$FAKE_LOG" 2>/dev/null || true)
-    if [ "$n" -lt 3 ]; then
-      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
-    else
-      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
-    fi
-  else
-    printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"approve\",\"findings\":[]}"}]}}'
-  fi
+  escaped='{\"verdict\":\"approve\",\"findings\":[]}'
+  if [ "$FAKE_MODE" = budget ]; then escaped='{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}'; fi
+  if [ "$FAKE_MODE" = broken-review ]; then stop=error; fi
 fi
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$stop" "$escaped"
 printf '%s\n' '{"type":"agent_settled"}'
 `
 	claude := `#!/bin/sh
@@ -284,7 +290,7 @@ printf 'omp %s\n' "$line" >> "$FAKE_LOG"
 if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
 if printf '%s' "$line" | grep -q 'Diffmill Planner'; then result='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; elif printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then result='{"verdict":"approve","findings":[]}' ; else result='summary'; fi
 printf '%s\n' '{"type":"ready"}'
-printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"%s"}]}}\n' "$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 printf '%s\n' '{"type":"prompt_result","status":"completed"}' '{"type":"agent_end","yielded":true}'
 `
 	writeExecutable(t, filepath.Join(bin, "pi"), pi)
@@ -293,12 +299,8 @@ printf '%s\n' '{"type":"prompt_result","status":"completed"}' '{"type":"agent_en
 	writeExecutable(t, filepath.Join(bin, "opencode"), opencode)
 	writeExecutable(t, filepath.Join(bin, "omp"), omp)
 	writeExecutable(t, filepath.Join(bin, "fake-check"), check)
-	if err := os.Setenv("FAKE_LOG", log); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Setenv("FAKE_MODE", mode); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("FAKE_LOG", log)
+	t.Setenv("FAKE_MODE", mode)
 	return bin, log
 }
 

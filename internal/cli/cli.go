@@ -82,7 +82,7 @@ and executed directly without shell interpretation from the repository root.
 `
 
 func doctor(out io.Writer) {
-	for _, tool := range []string{"git", "pi", "codex", "claude", "opencode", "grok", "orca", "cdt"} {
+	for _, tool := range []string{"git", "pi", "codex", "claude", "omp", "opencode", "grok", "orca", "cdt"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			path = "not found on PATH"

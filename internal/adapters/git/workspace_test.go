@@ -128,6 +128,23 @@ func TestPathStatusUsesGitForIgnoredMissingAndTrackedPaths(t *testing.T) {
 	}
 }
 
+func TestPathStatusRejectsGitInspectionFailure(t *testing.T) {
+	dir := gitTestRepo(t)
+	ws := Workspace{}
+	base, err := ws.Baseline(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	// Git check-ignore exits 128 for a path beyond a symbolic link. This is
+	// not the ordinary exit 1 for a file that is not ignored.
+	if _, err := ws.PathStatus(context.Background(), dir, base, []string{"outside/result"}); err == nil {
+		t.Fatal("accepted uninspectable path")
+	}
+}
+
 func TestVerifyDetectsHEADBranchAndIndexChanges(t *testing.T) {
 	ctx := context.Background()
 	ws := Workspace{}

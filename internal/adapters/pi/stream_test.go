@@ -10,7 +10,7 @@ import (
 func TestStreamRequiresAcceptedSettledFinal(t *testing.T) {
 	s := newStream("abc", nil)
 	for _, line := range strings.Split(`{"type":"response","id":"abc","command":"prompt","success":true}
-{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final"}]}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"final"}]}}
 {"type":"agent_settled"}`, "\n") {
 		if line != "" {
 			if err := s.record([]byte(line)); err != nil {
@@ -46,7 +46,7 @@ func TestStreamRejectsIntermediateTextAndAcceptsRetryFinal(t *testing.T) {
 		`{"type":"agent_error"}`,
 		`{"type":"auto_retry_start"}`,
 		`{"type":"auto_retry_end","success":true}`,
-		`{"type":"message_end","message":{"role":"assistant","content":"final"}}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":"final"}}`,
 		`{"type":"agent_settled"}`,
 	} {
 		if err := s.record([]byte(line)); err != nil {
@@ -55,6 +55,18 @@ func TestStreamRejectsIntermediateTextAndAcceptsRetryFinal(t *testing.T) {
 	}
 	if err := s.validate(); err != nil || s.final != "final" {
 		t.Fatalf("validate=%v final=%q", err, s.final)
+	}
+}
+
+func TestFailedAssistantCannotApprove(t *testing.T) {
+	for _, reason := range []string{"error", "aborted", "length", "toolUse", ""} {
+		s := newStream("id", nil)
+		s.accepted, s.final = true, "previous"
+		err := s.record([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"` + reason + `","content":"approve"}}`))
+		s.settled = true
+		if err == nil && s.validate() == nil {
+			t.Fatalf("accepted stopReason=%q", reason)
+		}
 	}
 }
 

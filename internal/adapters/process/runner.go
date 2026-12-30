@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 const (
@@ -173,17 +174,24 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 			return result
 		}
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Own the read ends: cmd.Wait closes StdoutPipe/StderrPipe even when
+	// the reader has not yet consumed the last protocol record.
+	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		result.ExitKind = ExitNotStarted
 		result.TechnicalError = fmt.Errorf("create stdout pipe: %w", err)
 		return result
 	}
-	stderr, err := cmd.StderrPipe()
+	defer stdout.Close()
+	defer stdoutWriter.Close()
+	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
 		result.TechnicalError = fmt.Errorf("create stderr pipe: %w", err)
 		return result
 	}
+	defer stderr.Close()
+	defer stderrWriter.Close()
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	if err := cmd.Start(); err != nil {
 		result.ExitKind = ExitNotStarted
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -195,6 +203,8 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 		return result
 	}
 
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
 	tree, treeErr := newProcessTree(cmd.Process.Pid, policy.GracePeriod)
 	if treeErr != nil {
 		_ = cmd.Process.Kill()
@@ -214,7 +224,7 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 		}
 	}()
 
-	var wg sync.WaitGroup
+	var readers, writers sync.WaitGroup
 	var mu sync.Mutex
 	var streamErr error
 	setStreamErr := func(err error) {
@@ -229,17 +239,17 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 		mu.Unlock()
 	}
 	var out, errOut strings.Builder
-	wg.Add(2)
+	readers.Add(2)
 	go func() {
-		defer wg.Done()
+		defer readers.Done()
 		setStreamErr(readStdout(stdout, &out, maxStdout, maxRecord, req.StdoutRecord))
 	}()
-	go func() { defer wg.Done(); setStreamErr(readOutput(stderr, &errOut, maxStderr)) }()
+	go func() { defer readers.Done(); setStreamErr(readOutput(stderr, &errOut, maxStderr)) }()
 
 	if stdin != nil {
-		wg.Add(1)
+		writers.Add(1)
 		go func() {
-			defer wg.Done()
+			defer writers.Done()
 			defer func() { _ = stdin.Close(); result.Stdin.Closed = true }()
 			if req.Stdin.OnOpenContext != nil {
 				if callbackErr := req.Stdin.OnOpenContext(watchCtx, stdin); callbackErr != nil {
@@ -279,11 +289,19 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 	}
 
 	waitErr := cmd.Wait()
-	// Release a kept-open stdin after the child has exited, then join all
-	// workers. This is the single point at which the process is waited for.
-	cancel()
-	wg.Wait()
 	stopTree()
+	// Drain final output before releasing a kept-open RPC callback. An
+	// undiscovered descendant may still hold a writer; never accept truncation.
+	drain := time.AfterFunc(policy.GracePeriod+time.Second, func() {
+		_ = stdout.Close()
+		_ = stderr.Close()
+	})
+	readers.Wait()
+	if !drain.Stop() {
+		setStreamErr(errors.New("process output did not close after exit"))
+	}
+	cancel()
+	writers.Wait()
 	result.Stdout, result.Stderr = out.String(), errOut.String()
 	if waitErr != nil {
 		var exitErr *exec.ExitError

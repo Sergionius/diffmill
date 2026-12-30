@@ -66,6 +66,7 @@ func TestProcessHelper(t *testing.T) {
 		time.Sleep(10 * time.Second)
 	case "early-leader":
 		child := exec.Command(os.Args[0], "-test.run=TestProcessHelper", "--", "grandchild")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}

@@ -40,7 +40,7 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
-			return engine.PlanResult{Plan: "Изменить два файла"}, nil
+			return engine.PlanResult{Plan: "Изменить два файла", Outputs: []engine.PlannedOutput{{Path: "first.txt", Kind: engine.TrackedResult}, {Path: "second.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -126,7 +126,7 @@ func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
-			return engine.PlanResult{Plan: "Изменить файл"}, nil
+			return engine.PlanResult{Plan: "Изменить файл", Outputs: []engine.PlannedOutput{{Path: "changed.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -371,7 +371,7 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
 			actors.workdirs = append(actors.workdirs, req.Workdir)
-			return engine.PlanResult{Plan: "Update both modules"}, nil
+			return engine.PlanResult{Plan: "Update both modules", Outputs: []engine.PlannedOutput{{Path: "svc/api.txt", Kind: engine.TrackedResult}, {Path: "app/ui.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -791,7 +791,7 @@ func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
 	deps := cli.Dependencies{
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
-			return engine.PlanResult{Plan: "Добавить отчёт"}, nil
+			return engine.PlanResult{Plan: "Добавить отчёт", Outputs: []engine.PlannedOutput{{Path: name, Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			if err := os.WriteFile(filepath.Join(req.Workdir, name), []byte("данные"), 0o644); err != nil {

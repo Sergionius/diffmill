@@ -49,6 +49,24 @@ func (w *outputMemoryWorkspace) PathStatus(context.Context, string, Baseline, []
 	return append([]PathStatus(nil), w.statuses...), nil
 }
 
+func TestRunRejectsVisibleLocalOutputBeforeDeveloper(t *testing.T) {
+	for _, tracked := range []bool{false, true} {
+		w := &outputMemoryWorkspace{statuses: []PathStatus{{Path: "note.md", Tracked: tracked}}}
+		deps := depsDeps(w)
+		deps.Planner = plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			return PlanResult{Plan: "plan", Outputs: []PlannedOutput{{Path: "note.md", Kind: LocalMaterial}}}, nil
+		})
+		deps.Developer = developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			t.Fatal("unexpected write")
+			return DeveloperResult{}, nil
+		})
+		result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
+		if result.State != domain.Failed || result.Reason != ErrLocalOutput.Error() {
+			t.Fatalf("tracked=%v result=%+v", tracked, result)
+		}
+	}
+}
+
 func TestRunRejectsIgnoredRequiredOutputBeforeDeveloper(t *testing.T) {
 	workspace := &outputMemoryWorkspace{statuses: []PathStatus{{Path: "docs/result.md", Ignored: true}}}
 	developerCalls := 0

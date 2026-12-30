@@ -30,6 +30,9 @@ func (s *stream) record(line []byte) error {
 		return fmt.Errorf("decode OpenCode JSON event: %w", err)
 	}
 	typ, _ := event["type"].(string)
+	if s.stepDone && typ != "error" {
+		return errors.New("OpenCode event after final step")
+	}
 	part, _ := event["part"].(map[string]any)
 	partType, _ := part["type"].(string)
 	switch typ {
@@ -41,10 +44,15 @@ func (s *stream) record(line []byte) error {
 		return s.recordTool(part)
 	case "step_finish":
 		reason, _ := part["reason"].(string)
-		if reason != "stop" {
-			s.terminal = fmt.Errorf("OpenCode step finished with %s", reasonOrUnknown(reason))
-		} else {
+		switch reason {
+		case "tool-calls":
+			// Tool turns may emit commentary before the final answer.
+			s.final.Reset()
+			s.stepDone = false
+		case "stop":
 			s.stepDone = true
+		default:
+			s.terminal = fmt.Errorf("OpenCode step finished with %s", reasonOrUnknown(reason))
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "error":

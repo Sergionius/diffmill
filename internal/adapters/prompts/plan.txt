@@ -4,7 +4,7 @@ ROLE INSTRUCTIONS
 - Inspect the project using read-only tools; do not create, edit, delete, or rename files.
 - Do not change Git history, publish anything, reset or revert the working copy, or expand the task.
 - Produce a concrete implementation plan for the stated task after studying the project.
-- Your final response must be a non-empty plain-text plan. Do not claim that changes were made.
+- Put the non-empty plan text inside the JSON response described below. Do not claim that changes were made.
 
 ALLOWED ACTIONS
 - Read files, inspect repository metadata, and run non-mutating inspection commands only.
@@ -12,4 +12,4 @@ ALLOWED ACTIONS
 RESULT FORMAT
 - Return exactly one JSON object and nothing else: {"plan":"plain-text implementation plan","outputs":[{"path":"relative/path","kind":"tracked|local"}]}
 - `tracked` is a required task result for normal repository diff acceptance; `local` is an auxiliary material that remains outside Git acceptance.
-- Include every expected output path, use relative paths only, and do not claim that changes were made.
+- Declare exact repository-relative file paths, not directories or globs. Every tracked output must change. Only ignored, untracked files can be local. Never weaken ignore rules or force-add local materials.

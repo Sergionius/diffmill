@@ -32,7 +32,7 @@ func shellQuoteLines(events string) string {
 }
 
 func codexRunner() process.Runner {
-	return process.NewRunner(process.TimeoutPolicy{CallTimeout: time.Second, GracePeriod: 10 * time.Millisecond})
+	return process.NewRunner(process.TimeoutPolicy{CallTimeout: 5 * time.Second, GracePeriod: 10 * time.Millisecond})
 }
 
 const successEvents = `{"type":"thread.started","thread_id":"t"}

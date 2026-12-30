@@ -16,13 +16,9 @@ A non-empty diff that passes all configured checks and receives approval is `acc
 
 ## Requirements and provider setup
 
-Install and authorize the provider CLIs before running a real workflow:
+Git (`git`) and only the selected provider CLIs must be on `PATH`. Authorize each selected CLI before running a real workflow. The default combination needs `pi` and `claude`; other choices are `codex`, `omp` and `opencode`.
 
-- Pi must be available as `pi` on `PATH` and authorized for the account/model selection used by the local installation.
-- Claude Code must be available as `claude` on `PATH` and authorized for the account used by the local installation.
-- Git must be available as `git`.
-
-The locally verified CLI surfaces are Pi `1.12.0`, Claude Code `2.1.346`, Codex CLI `0.177.4`, OpenCode `2.6.6`, and the installed Oh My Pi `19.9.0`. The adapters use provider-specific protocols: Pi RPC JSONL, Claude stream-json, Codex `exec --json`, OpenCode `run --format json`, and Oh My Pi RPC NDJSON. There is deliberately no universal event parser. The Codex, OpenCode, and Oh My Pi protocol fixtures are local and synthetic; they confirm parser and composition behavior, not live model compatibility. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
+The locally verified CLI surfaces are Pi `1.12.0`, Claude Code `2.1.346`, Codex CLI `0.177.4`, OpenCode `2.6.6`, and the installed Oh My Pi `19.9.0`. The adapters use provider-specific protocols: Pi RPC JSONL, Claude stream-json, Codex `exec --json`, OpenCode `run --format json`, and Oh My Pi RPC NDJSON. There is deliberately no universal event parser. The protocol fixtures for all five providers are local and synthetic; they confirm parser and composition behavior, not live model compatibility. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
 
 No credentials are read or configured by Diffmill. Provider authorization happens in the provider CLI itself. Real runs can consume tokens and send the task, plan, diff, diagnostics, and review context to the selected provider.
 
@@ -62,7 +58,7 @@ diffmill run feature "Добавить валидацию email" \
 
 Planner and Reviewer receive read-only provider modes or tool allowlists. Developer receives the provider-specific tools needed to read and edit files and run commands. Codex uses `read-only` for planning/review and `workspace-write` for development; OpenCode uses its `plan` and `build` agents; Oh My Pi uses explicit read-only or write tool lists. These controls are enforced by the provider invocations where supported and described in role prompts; they are not a full operating-system sandbox. Diffmill does not provide complete filesystem, network, credential, or resource isolation. Do not run agents in an untrusted repository or with credentials you would not expose to the selected provider.
 
-Every Plan, Implement, Fix, and Review call starts a new session. Diffmill passes the task and current workflow context explicitly, including the approved plan, current full diff, bounded check diagnostics, or current review findings as appropriate. Agents cannot change Git history, publish changes, or decide acceptance. HEAD and the real index remain protected by the Git adapter, while working-copy changes made by agents are intentionally retained.
+Every Plan, Implement, Fix, and Review call starts a new session. Diffmill passes the task and current workflow context explicitly, including the approved plan, current full diff, bounded check diagnostics, or current review findings as appropriate. Agents are instructed not to change Git history or publish changes. Diffmill checks HEAD, branch and index at stage boundaries, not continuously. It decides acceptance independently and preserves partial working-copy changes.
 
 ## Timeouts and interruption
 
@@ -73,7 +69,7 @@ Each provider invocation has independent production limits:
 - **Active-tool timeout:** 10 minutes per active tool; output from a tool does not extend this deadline.
 - The process-tree termination grace period is 3 seconds after cancellation or timeout.
 
-Progress and tool lifecycle events from Pi and Claude drive the watchdog. A quiet active tool is allowed until its active-tool deadline; a continuously progressing invocation still stops at the call deadline. Ctrl-C is propagated through the workflow, stops the managed process tree on macOS and Linux, preserves partial changes, and reports `interrupted` (exit 130). Timeouts and technical failures report `failed`. Detached descendants discovered as part of the managed process tree are terminated with SIGTERM followed by bounded SIGKILL escalation where necessary.
+Provider progress and tool lifecycle events drive the watchdog. A quiet active tool is allowed until its active-tool deadline; a continuously progressing invocation still stops at the call deadline. Ctrl-C is propagated through the workflow, stops the managed process tree on macOS and Linux, preserves partial changes, and reports `interrupted` (exit 130). Timeouts and technical failures report `failed`. Detached descendants discovered as part of the managed process tree are terminated with SIGTERM followed by bounded SIGKILL escalation where necessary.
 
 ## Architecture
 
@@ -85,14 +81,14 @@ The code uses Clean Lite with Hexagonal boundaries:
 - `internal/adapters/git` provides Git baseline, verification, immutable snapshots, diff, and changed-path operations at the canonical repository root.
 - `internal/adapters/process` provides shell-free process execution, stdin/stdout/stderr handling, process-tree supervision, watchdogs, and the real Checker.
 - `internal/adapters/prompts` provides shared role prompts.
-- `internal/adapters/pi` and `internal/adapters/claude` translate their confirmed CLI protocols into the Engine ports.
+- `internal/adapters/{pi,claude,codex,omp,opencode}` translate provider-specific protocols into the same three Engine role ports.
 - `cmd/diffmill` is the composition root that selects providers and wires production dependencies.
 
 Dependencies point inward: domain has no internal dependencies; engine depends on domain; CLI depends on engine/domain; adapters implement engine ports; the composition root assembles them. Engine does not import CLI or concrete adapters.
 
 ## Build and check
 
-Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens. The checked scenarios include both provider role combinations, fresh sessions, ordered checks and fixes, unverified runs, protocol and terminal errors, recovery events, timeout/cancellation and process-tree cleanup, nested repository directories, Unicode and spaced arguments, snapshot protection, and safe user-facing reports.
+Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens. The checked scenarios include mixed provider role combinations, fresh sessions, ordered checks and fixes, unverified runs, protocol and terminal errors, recovery events, timeout/cancellation and process-tree cleanup, nested repository directories, Unicode and spaced arguments, snapshot protection, and safe user-facing reports.
 
 ```sh
 make check build
@@ -109,4 +105,4 @@ bin/diffmill doctor
 
 M2 provides local adapters for all five providers, provider-specific process supervision, trusted shell-free checks, provider selection, bounded fixes, and in-memory workflow execution described above. It does not provide YAML configuration, a database, run history or artifacts, `status`/`logs`/`resume`, automatic provider fallback, model or credential configuration, parallel roles, automatic check discovery, a full sandbox, Windows support, or automatic rollback. Run storage and recovery (`status`, `logs`, and `resume`) remain a separate future M3; the other items remain future M4–M5 directions rather than current guarantees.
 
-The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result. A planner must declare outputs as tracked results or local materials. A tracked result under an ignored path is rejected before the developer starts; ignored local materials may be written but never count as Git evidence of acceptance. Diffmill never changes `.gitignore`, stages files, commits automatically, or changes Git history.
+The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result. A planner must declare outputs as tracked results or local materials. Before development, Diffmill rejects ignored, untracked paths declared as required Git results, and rejects local materials that are tracked or not ignored. Each required file must appear in the final diff. A local note or an unrelated change cannot substitute for a required file. Diffmill does not force-add files, commit changes, or override ignore rules to satisfy a plan.

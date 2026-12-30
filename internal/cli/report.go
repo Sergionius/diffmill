@@ -81,6 +81,9 @@ func safeReason(reason string) string {
 		return reason
 	case reason == "fix made no changes":
 		return reason
+	case reason == engine.ErrOutputConflict.Error(), reason == engine.ErrLocalOutput.Error(),
+		reason == "invalid plan outputs", reason == "cannot inspect planned outputs", reason == "required tracked changes missing":
+		return reason
 	case reason == "planning failed":
 		return reason
 	case reason == "implementation failed":

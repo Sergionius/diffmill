@@ -78,17 +78,16 @@ func (Workspace) PathStatus(ctx context.Context, dir string, baseline engine.Bas
 	}
 	result := make([]engine.PathStatus, 0, len(paths))
 	for _, path := range paths {
-		tracked := false
-		if _, _, err := command(ctx, root, nil, "ls-files", "--error-unmatch", "--", path); err == nil {
-			tracked = true
-		} else if ctx.Err() != nil {
-			return nil, ctx.Err()
+		files, _, err := command(ctx, root, nil, "--literal-pathspecs", "ls-files", "-z", "--", path)
+		if err != nil {
+			return nil, fmt.Errorf("inspect tracked output: %w", err)
 		}
-		ignored := false
-		if _, _, err := command(ctx, root, nil, "check-ignore", "--no-index", "--quiet", "--", path); err == nil {
-			ignored = true
-		} else if ctx.Err() != nil {
-			return nil, ctx.Err()
+		tracked := files == path+"\x00"
+		_, _, err = command(ctx, root, nil, "check-ignore", "--no-index", "--quiet", "--", path)
+		ignored := err == nil
+		var exit *exec.ExitError
+		if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+			return nil, fmt.Errorf("inspect ignored output: %w", err)
 		}
 		untracked := false
 		if !tracked && !ignored {

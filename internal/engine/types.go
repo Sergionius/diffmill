@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
@@ -37,9 +39,12 @@ type PlanResult struct {
 }
 
 func DecodePlanResult(raw string) (PlanResult, error) {
+	if !utf8.ValidString(raw) || validateObjectFields([]byte(raw), "plan", "outputs") != nil {
+		return PlanResult{}, errors.New("invalid plan result")
+	}
 	var value struct {
-		Plan    string          `json:"plan"`
-		Outputs []PlannedOutput `json:"outputs"`
+		Plan    string            `json:"plan"`
+		Outputs []json.RawMessage `json:"outputs"`
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(raw))
 	decoder.DisallowUnknownFields()
@@ -50,15 +55,19 @@ func DecodePlanResult(raw string) (PlanResult, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return PlanResult{}, fmt.Errorf("invalid plan result")
 	}
-	if value.Plan == "" || value.Outputs == nil {
+	if strings.TrimSpace(value.Plan) == "" || len(value.Outputs) == 0 {
 		return PlanResult{}, fmt.Errorf("invalid plan result")
 	}
-	for _, output := range value.Outputs {
-		if output.Path == "" || (output.Kind != TrackedResult && output.Kind != LocalMaterial) {
-			return PlanResult{}, fmt.Errorf("invalid plan result")
+	result := PlanResult{Plan: value.Plan}
+	for _, data := range value.Outputs {
+		var output PlannedOutput
+		if validateObjectFields(data, "path", "kind") != nil || json.Unmarshal(data, &output) != nil ||
+			output.Path == "" || (output.Kind != TrackedResult && output.Kind != LocalMaterial) {
+			return PlanResult{}, errors.New("invalid plan output")
 		}
+		result.Outputs = append(result.Outputs, output)
 	}
-	return PlanResult{Plan: value.Plan, Outputs: value.Outputs}, nil
+	return result, nil
 }
 
 type DeveloperRequest struct {
@@ -185,4 +194,5 @@ var (
 	// engine does not support. Paths are returned separately in Comparison.
 	ErrBinaryChange   = errors.New("binary changes are not supported")
 	ErrOutputConflict = errors.New("required tracked result conflicts with Git ignore rules")
+	ErrLocalOutput    = errors.New("local material must be ignored and untracked")
 )

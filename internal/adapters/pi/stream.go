@@ -58,8 +58,19 @@ func (s *stream) record(line []byte) error {
 	case "message_end":
 		message, _ := event["message"].(map[string]any)
 		if role, _ := message["role"].(string); role == "assistant" {
-			if text := messageText(message); text != "" {
-				s.final = text
+			if s.settled {
+				return errors.New("Pi assistant message after settlement")
+			}
+			s.final = ""
+			switch message["stopReason"] {
+			case "stop", "completed":
+				s.final = messageText(message)
+			case "toolUse":
+				// Intermediate text is not a result.
+			case "error":
+				s.terminal = errors.New("Pi assistant failed")
+			default:
+				return errors.New("Pi assistant did not complete successfully")
 			}
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
@@ -76,13 +87,14 @@ func (s *stream) record(line []byte) error {
 			s.terminal = errors.New("Pi reported a terminal error")
 		}
 	case "auto_retry_start":
+		s.final = ""
 		s.retrying = true
 		s.terminal = nil
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "auto_retry_end":
 		if exhausted, _ := event["exhausted"].(bool); exhausted {
 			s.terminal = errors.New("Pi exhausted internal retries")
-		} else if success, ok := event["success"].(bool); ok && !success {
+		} else if success, ok := event["success"].(bool); !ok || !success {
 			s.terminal = errors.New("Pi exhausted internal retries")
 		} else if s.retrying {
 			s.terminal = nil
@@ -111,6 +123,9 @@ func (s *stream) validate() error {
 	}
 	if !s.accepted {
 		return errors.New("Pi prompt acceptance response is missing")
+	}
+	if s.retrying {
+		return errors.New("Pi retry did not complete")
 	}
 	if !s.settled {
 		return errors.New("Pi agent_settled event is missing")

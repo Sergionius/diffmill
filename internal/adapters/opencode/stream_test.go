@@ -33,6 +33,24 @@ func TestStreamSuccessAndToolLifecycle(t *testing.T) {
 	}
 }
 
+func TestToolTurnIsNotTheFinalAnswer(t *testing.T) {
+	s := newStream(nil)
+	for _, line := range []string{
+		`{"type":"text","part":{"text":"checking"}}`,
+		`{"type":"step_finish","part":{"reason":"tool-calls"}}`,
+		`{"type":"step_start"}`,
+		`{"type":"text","part":{"text":"answer"}}`,
+		`{"type":"step_finish","part":{"reason":"stop"}}`,
+	} {
+		if err := s.record([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.validate(); err != nil || s.final.String() != "answer" {
+		t.Fatalf("final=%q err=%v", s.final.String(), err)
+	}
+}
+
 func TestStreamFailsClosed(t *testing.T) {
 	cases := []struct {
 		name  string

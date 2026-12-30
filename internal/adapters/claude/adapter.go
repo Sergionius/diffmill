@@ -116,7 +116,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 
 func claudeArgs(tools []string) []string {
 	args := []string{
-		"--print", "--input-format", "text", "--output-format", "stream-json",
+		"--print", "--verbose", "--input-format", "text", "--output-format", "stream-json",
 		"--no-session-persistence", "--safe-mode", "--strict-mcp-config",
 		"--permission-prompts", "none", "--tools",
 	}
