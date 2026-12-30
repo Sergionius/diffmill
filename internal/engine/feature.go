@@ -17,15 +17,19 @@ import (
 // baseline, the plan and the growing run history. It is a plain value
 // grouping for the sequential workflow, not a workflow framework.
 type runState struct {
-	req      RunRequest
-	deps     Dependencies
-	baseline Baseline
-	plan     string
-	outputs  []PlannedOutput
-	fixes    int
-	expected Snapshot
-	paths    []string
-	history  []StageRecord
+	req                 RunRequest
+	deps                Dependencies
+	baseline            Baseline
+	plan                string
+	outputs             []PlannedOutput
+	fixes               int
+	expected            Snapshot
+	paths               []string
+	history             []StageRecord
+	runID               RunID
+	implementInvocation InvocationID
+	fixInvocation       InvocationID
+	loadedCheckpoint    *Checkpoint
 }
 
 func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
@@ -44,11 +48,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 	if fail, done := state.prepare(ctx); done {
 		return fail
 	}
-	if fail, done := state.planStage(ctx); done {
-		return fail
+	if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan {
+		if fail, done := state.planStage(ctx); done {
+			return fail
+		}
 	}
-	if fail, done := state.implementStage(ctx); done {
-		return fail
+	if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionImplement {
+		if fail, done := state.implementStage(ctx); done {
+			return fail
+		}
 	}
 	for {
 		if result, done := contextResult(ctx); done {
@@ -81,6 +89,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if len(state.deps.Checks) == 0 {
 			reviewChecks = []CheckResult{{Skipped: true}}
 			state.history = append(state.history, StageRecord{Stage: "check", Attempt: state.fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
+			if p := state.persistent(); p != nil {
+				invocation, err := p.begin(ctx, StageCheck, LogicalAttempt(state.fixes+1), FixNumber(state.fixes))
+				if err != nil {
+					return persistenceFailure(ctx, err)
+				}
+				if err := p.complete(ctx, invocation, InvocationConfirmed, OutcomeConfirmed, state.checkpoint(ActionReview, OutcomeConfirmed)); err != nil {
+					return persistenceFailure(ctx, err)
+				}
+			}
 		}
 		review, fail, done := state.reviewStage(ctx, expected, comparison.Diff, reviewChecks)
 		if done {
@@ -108,6 +125,21 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
+	if s.req.RunID.Valid() && s.deps.Persistence != nil {
+		checkpoint, err := s.deps.Persistence.LoadCheckpoint(ctx, s.req.RunID)
+		if err != nil {
+			return persistenceFailure(ctx, err), true
+		}
+		s.runID = s.req.RunID
+		s.baseline = checkpoint.Baseline
+		s.plan, s.outputs = checkpoint.Plan, append([]PlannedOutput(nil), checkpoint.PlannedOutput...)
+		s.fixes, s.expected = int(checkpoint.FixesUsed), checkpoint.CurrentSnapshot
+		s.loadedCheckpoint = &checkpoint
+		if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
+			return terminalError(ctx, err, "workspace changed unexpectedly"), true
+		}
+		return Result{}, false
+	}
 	baseline, err := s.deps.Workspace.Baseline(ctx, s.req.Workdir)
 	if err != nil {
 		return terminalError(ctx, err, "workspace unavailable"), true
@@ -119,6 +151,9 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 		return result, true
 	}
 	s.baseline = baseline
+	if err := s.ensurePersistentRun(ctx); err != nil {
+		return persistenceFailure(ctx, err), true
+	}
 	if strings.TrimSpace(baseline.Root) != "" {
 		s.req.Workdir = baseline.Root
 	}
@@ -140,6 +175,14 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 func (s *runState) planStage(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
+	}
+	var planInvocation InvocationID
+	if p := s.persistent(); p != nil {
+		var err error
+		planInvocation, err = p.begin(ctx, StagePlan, 1, 0)
+		if err != nil {
+			return persistenceFailure(ctx, err), true
+		}
 	}
 	planned, err := s.deps.Planner.Plan(ctx, PlanRequest{Task: s.req.Task, Workdir: s.req.Workdir})
 	planText := strings.TrimSpace(planned.Plan)
@@ -188,6 +231,14 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 		}
 	}
 	s.plan, s.outputs = planText, outputs
+	if p := s.persistent(); p != nil && planInvocation.Valid() {
+		if err := p.store.SaveArtifact(ctx, p.runID, 1, RunArtifact{Name: "plan", Content: []byte(planText), Private: true}); err != nil {
+			return persistenceFailure(ctx, err), true
+		}
+		if err := p.complete(ctx, planInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionImplement, OutcomeConfirmed)); err != nil {
+			return persistenceFailure(ctx, err), true
+		}
+	}
 	return Result{}, false
 }
 
@@ -196,6 +247,13 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 func (s *runState) implementStage(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
+	}
+	if p := s.persistent(); p != nil {
+		var err error
+		s.implementInvocation, err = p.begin(ctx, StageImplement, 1, 0)
+		if err != nil {
+			return persistenceFailure(ctx, err), true
+		}
 	}
 	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Phase: Implement}); err != nil {
 		s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1, Failed: true})
@@ -246,6 +304,25 @@ func (s *runState) captureAttempt(ctx context.Context) (Comparison, Result, bool
 	if s.fixes > 0 && expected.ID == s.expected.ID {
 		return Comparison{}, Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix made no changes"}, true
 	}
+	if p := s.persistent(); p != nil {
+		if err := p.store.SaveArtifact(ctx, p.runID, LogicalAttempt(s.fixes+1), RunArtifact{Name: fmt.Sprintf("snapshot-%s", expected.ID), Content: []byte(comparison.Diff), Private: true}); err != nil {
+			stage.Failed = true
+			return Comparison{}, persistenceFailure(ctx, err), true
+		}
+		if s.implementInvocation.Valid() {
+			if err := p.complete(ctx, s.implementInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
+				stage.Failed = true
+				return Comparison{}, persistenceFailure(ctx, err), true
+			}
+			s.implementInvocation = ""
+		} else if s.fixInvocation.Valid() {
+			if err := p.complete(ctx, s.fixInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
+				stage.Failed = true
+				return Comparison{}, persistenceFailure(ctx, err), true
+			}
+			s.fixInvocation = ""
+		}
+	}
 	s.expected = expected
 	return comparison, Result{}, false
 }
@@ -264,6 +341,14 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 		}
 		if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
 			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
+		}
+		var checkInvocation InvocationID
+		if p := s.persistent(); p != nil {
+			var beginErr error
+			checkInvocation, beginErr = p.begin(ctx, StageCheck, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+			if beginErr != nil {
+				return nil, nil, persistenceFailure(ctx, beginErr), true
+			}
 		}
 		check, err := s.deps.Checker.Check(ctx, CheckRequest{Workdir: s.req.Workdir, Check: spec})
 		if err != nil {
@@ -287,6 +372,11 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			s.history[len(s.history)-1].Failed = true
 			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
 		}
+		if p := s.persistent(); p != nil && checkInvocation.Valid() {
+			if err := p.complete(ctx, checkInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
+				return nil, nil, persistenceFailure(ctx, err), true
+			}
+		}
 		if check.ExitCode != 0 {
 			return passed, &check, Result{}, false
 		}
@@ -307,6 +397,14 @@ func (s *runState) reviewStage(ctx context.Context, expected Snapshot, diff stri
 	// so every outcome below marks exactly its own record.
 	record := len(s.history)
 	s.history = append(s.history, StageRecord{Stage: "review", Attempt: s.fixes + 1, Snapshot: expected.ID})
+	var reviewInvocation InvocationID
+	if p := s.persistent(); p != nil {
+		var beginErr error
+		reviewInvocation, beginErr = p.begin(ctx, StageReview, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+		if beginErr != nil {
+			return domain.Review{}, persistenceFailure(ctx, beginErr), true
+		}
+	}
 	raw, err := s.deps.Reviewer.Review(ctx, ReviewRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Diff: diff, Checks: checks})
 	if err != nil {
 		s.history[record].Failed = true
@@ -332,6 +430,12 @@ func (s *runState) reviewStage(ctx context.Context, expected Snapshot, diff stri
 		return domain.Review{}, terminalError(ctx, err, "invalid review"), true
 	}
 	s.history[record].Review = &review
+	if p := s.persistent(); p != nil && reviewInvocation.Valid() {
+		if err := p.complete(ctx, reviewInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionFinalAccept, OutcomeConfirmed)); err != nil {
+			s.history[record].Failed = true
+			return domain.Review{}, persistenceFailure(ctx, err), true
+		}
+	}
 	return review, Result{}, false
 }
 
@@ -370,6 +474,13 @@ func (s *runState) fixAttempt(ctx context.Context, comparison Comparison, expect
 	}
 	s.paths = nil // The next write may invalidate the previous comparison.
 	s.fixes++
+	if p := s.persistent(); p != nil {
+		var err error
+		s.fixInvocation, err = p.begin(ctx, StageFix, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+		if err != nil {
+			return persistenceFailure(ctx, err), true
+		}
+	}
 	// The structured fix context is the single reason channel: the original
 	// task, plan, fix number and the full current diff are repeated on every
 	// attempt, and the bounded context never aliases the run history.

@@ -159,6 +159,12 @@ type AttemptNumbers struct {
 type RunRequest struct {
 	Task, Workdir string
 	Policy        domain.Policy
+	// Config carries immutable provider identities for durable runs. When it
+	// is empty, the in-memory engine derives a compatibility configuration.
+	Config RunConfig
+	// RunID is set when continuing an existing durable run. A zero value
+	// creates a new run through the persistence port.
+	RunID RunID
 	// Warnings receives progress warnings while the run is still executing,
 	// for example the notice that no checks are configured. nil discards
 	// them.
