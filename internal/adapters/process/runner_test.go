@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -39,6 +41,30 @@ func TestProcessHelper(t *testing.T) {
 		fmt.Println("first")
 		time.Sleep(150 * time.Millisecond)
 		fmt.Println("second")
+	case "ignore-term":
+		for {
+			time.Sleep(time.Second)
+		}
+	case "grandchild":
+		time.Sleep(10 * time.Second)
+	case "early-leader":
+		child := exec.Command(os.Args[0], "-test.run=TestProcessHelper", "--", "grandchild")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	case "spawn-detached":
+		child := exec.Command(os.Args[0], "-test.run=TestProcessHelper", "--", "grandchild")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		if idx+2 < len(os.Args) {
+			_ = os.WriteFile(os.Args[idx+2], []byte(fmt.Sprint(child.Process.Pid)), 0o600)
+		}
+		for {
+			time.Sleep(time.Second)
+		}
 	}
 	os.Exit(0)
 }

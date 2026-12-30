@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -106,6 +107,11 @@ func run(ctx context.Context, req Request) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateProcessTreeSupport(); err != nil {
+		result.ExitKind = ExitNotStarted
+		result.TechnicalError = err
+		return result
+	}
 	if req.Executable == "" {
 		result.ExitKind = ExitNotStarted
 		result.TechnicalError = errors.New("process executable is empty")
@@ -130,8 +136,9 @@ func run(ctx context.Context, req Request) Result {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, req.Executable, req.Args...)
+	cmd := exec.Command(req.Executable, req.Args...)
 	cmd.Dir = req.Dir
+	configureProcessTree(cmd)
 
 	var stdin io.WriteCloser
 	if req.Stdin.Mode != StdinAbsent {
@@ -164,6 +171,25 @@ func run(ctx context.Context, req Request) Result {
 		}
 		return result
 	}
+
+	tree, treeErr := newProcessTree(cmd.Process.Pid)
+	if treeErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		result.ExitKind = ExitTransportError
+		result.TechnicalError = treeErr
+		return result
+	}
+	var stopOnce sync.Once
+	var stopErr error
+	stopTree := func() { stopOnce.Do(func() { stopErr = tree.stopProcessesOnce() }) }
+	go func() {
+		select {
+		case <-runCtx.Done():
+			stopTree()
+		case <-tree.done:
+		}
+	}()
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -209,7 +235,7 @@ func run(ctx context.Context, req Request) Result {
 				result.Stdin.Complete = true
 				return
 			}
-			if (errors.Is(writeErr, io.ErrClosedPipe) || errors.Is(writeErr, syscall.EPIPE)) && req.Stdin.Mode == StdinOptional {
+			if (errors.Is(writeErr, io.ErrClosedPipe) || errors.Is(writeErr, syscall.EPIPE) || errors.Is(writeErr, os.ErrClosed)) && req.Stdin.Mode == StdinOptional {
 				return
 			}
 			if writeErr == nil && n != len(req.Stdin.Data) {
@@ -227,6 +253,7 @@ func run(ctx context.Context, req Request) Result {
 	// workers. This is the single point at which the process is waited for.
 	cancel()
 	wg.Wait()
+	stopTree()
 	result.Stdout, result.Stderr = out.String(), errOut.String()
 	if waitErr != nil {
 		var exitErr *exec.ExitError
@@ -249,6 +276,12 @@ func run(ctx context.Context, req Request) Result {
 		mu.Unlock()
 		if result.TechnicalError == nil && result.Stdin.TechnicalError != nil {
 			result.TechnicalError = result.Stdin.TechnicalError
+		}
+		if result.TechnicalError == nil {
+			result.TechnicalError = tree.observationError()
+		}
+		if result.TechnicalError == nil && stopErr != nil {
+			result.TechnicalError = stopErr
 		}
 		if result.TechnicalError != nil {
 			result.ExitKind = ExitTransportError
@@ -282,7 +315,7 @@ func readStdout(r io.Reader, dst *strings.Builder, maxOutput, maxRecord int, cal
 			}
 		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
 				return nil
 			}
 			return fmt.Errorf("read stdout: %w", err)
@@ -297,7 +330,7 @@ func readOutput(r io.Reader, dst *strings.Builder, max int) error {
 		return fmt.Errorf("stderr exceeds %d bytes", max)
 	}
 	_, _ = dst.Write(data)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrClosed) {
 		return fmt.Errorf("read stderr: %w", err)
 	}
 	return nil
