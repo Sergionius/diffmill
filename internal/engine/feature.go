@@ -71,12 +71,20 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		}
 	}
 	if state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionFinalAccept {
+		// A resumed run has no in-memory StageRecord history. Keep the final
+		// acceptance boundary observable before finalizeResult accesses it.
+		state.history = append(state.history, StageRecord{Stage: string(StageReview), Attempt: int(state.loadedCheckpoint.Attempt)})
 		comparison, fail, done := state.resumeComparison(ctx)
 		if done {
 			return fail
 		}
 		review := domain.Review{Verdict: state.loadedCheckpoint.Verdict}
 		return state.finalizeResult(ctx, state.expected, comparison, state.checkResultsFromCheckpoint(), review)
+	}
+	if state.loadedCheckpoint != nil && (state.loadedCheckpoint.NextAction == ActionCheck || state.loadedCheckpoint.NextAction == ActionReview) && len(state.history) == 0 {
+		// The durable checkpoint is the source of truth on resume; rebuild only
+		// the local stage boundary needed by the continuation path.
+		state.history = append(state.history, StageRecord{Stage: string(StageImplement), Attempt: int(state.loadedCheckpoint.Attempt), Snapshot: state.expected.ID})
 	}
 	if state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionFix {
 		comparison, fail, done := state.resumeComparison(ctx)
