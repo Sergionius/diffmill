@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"github.com/Sergionius/diffmill/internal/cli"
 )
@@ -14,7 +15,7 @@ var version = "dev"
 const help = cli.Help
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(runContext(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -26,5 +27,5 @@ func run(args []string, out, errOut io.Writer) int {
 
 func runContext(ctx context.Context, args []string, out, errOut io.Writer) int {
 	workdir, _ := os.Getwd()
-	return cli.RunWithFactory(ctx, args, workdir, version, out, errOut, productionDependencies)
+	return cli.RunWithFactory(ctx, args, workdir, version, out, errOut, productionRuntimeDependencies)
 }

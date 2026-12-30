@@ -15,6 +15,9 @@ func Report(r engine.Result) string {
 	if state == "" {
 		state = domain.Failed
 	}
+	if r.RunID.Valid() {
+		fmt.Fprintf(&b, "run: %s\n", r.RunID)
+	}
 	fmt.Fprintf(&b, "state: %s\n", state)
 	var checkAttempt, command int
 	for _, stage := range r.History {

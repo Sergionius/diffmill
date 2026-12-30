@@ -79,7 +79,7 @@ func ParseOptions(args []string) (Options, error) {
 			if err != nil {
 				return Options{}, fmt.Errorf("--check: %w", err)
 			}
-			opts.Checks = append(opts.Checks, engine.CheckSpec{Argv: argv})
+			opts.Checks = append(opts.Checks, engine.CheckSpec{Name: argv[0], Argv: argv})
 			i++
 		default:
 			return Options{}, fmt.Errorf("unknown or unexpected argument %q", flag)

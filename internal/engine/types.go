@@ -169,6 +169,9 @@ type RunRequest struct {
 	// for example the notice that no checks are configured. nil discards
 	// them.
 	Warnings io.Writer
+	// OnRunCreated is called immediately after the durable run record is
+	// committed and before any external executor is invoked.
+	OnRunCreated func(RunID)
 }
 type StageRecord struct {
 	Stage   string
@@ -187,6 +190,7 @@ type StageRecord struct {
 }
 
 type Result struct {
+	RunID        RunID
 	State        domain.State
 	Diff, Reason string
 	ChangedPaths []string

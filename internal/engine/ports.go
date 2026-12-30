@@ -96,4 +96,7 @@ type Dependencies struct {
 	// Persistence is optional for the in-memory M2 engine and is supplied by
 	// production composition once durable runs are enabled.
 	Persistence RunPersistence
+	// RunConfig is the immutable production configuration used when creating
+	// the durable run record.
+	RunConfig RunConfig
 }

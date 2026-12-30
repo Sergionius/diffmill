@@ -67,6 +67,9 @@ func (s *runState) ensurePersistentRun(ctx context.Context) error {
 	}
 	config := s.req.Config
 	if config.ContractVersion == 0 {
+		config = s.deps.RunConfig
+	}
+	if config.ContractVersion == 0 {
 		fingerprint, err := ChecksFingerprint(s.deps.Checks)
 		if err != nil {
 			return err
@@ -78,6 +81,9 @@ func (s *runState) ensurePersistentRun(ctx context.Context) error {
 		return err
 	}
 	s.runID = id
+	if s.req.OnRunCreated != nil {
+		s.req.OnRunCreated(id)
+	}
 	return nil
 }
 

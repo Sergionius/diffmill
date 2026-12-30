@@ -14,6 +14,8 @@ import (
 	"github.com/Sergionius/diffmill/internal/adapters/pi"
 	"github.com/Sergionius/diffmill/internal/adapters/process"
 	"github.com/Sergionius/diffmill/internal/cli"
+	"github.com/Sergionius/diffmill/internal/domain"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 var (
@@ -56,23 +58,43 @@ func productionDependencies(_ context.Context, options cli.Options) (cli.Depende
 	if err != nil {
 		return cli.Dependencies{}, err
 	}
+	return assembleProviderDependencies(options, paths, nil), nil
+}
 
+func productionRuntimeDependencies(ctx context.Context, workdir string, options cli.Options) (cli.Dependencies, func() error, error) {
+	paths, err := selectedProviderPaths(options)
+	if err != nil {
+		return cli.Dependencies{}, nil, err
+	}
+	resources, err := openProductionStorage(ctx, workdir)
+	if err != nil {
+		return cli.Dependencies{}, nil, err
+	}
+	deps := assembleProviderDependencies(options, paths, resources.store)
+	config, err := engine.NewRunConfig(options.Task, string(options.Planner), string(options.Developer), string(options.Reviewer), domain.DefaultPolicy().Budget(), options.Checks)
+	if err != nil {
+		_ = resources.close()
+		return cli.Dependencies{}, nil, err
+	}
+	deps.RunConfig = config
+	return deps, resources.close, nil
+}
+
+func assembleProviderDependencies(options cli.Options, paths map[cli.Provider]string, persistence engine.RunPersistence) cli.Dependencies {
 	runner := process.NewRunner(process.DefaultTimeoutPolicy())
 	executors := make(map[cli.Provider]cli.Executor)
 	for provider, path := range paths {
 		spec := providerRegistry[provider]
 		if spec.new == nil {
-			return cli.Dependencies{}, fmt.Errorf("%w: %s", errProviderNotConfigured, provider)
+			return cli.Dependencies{}
 		}
 		executors[provider] = spec.new(path, runner)
 	}
 	return cli.Dependencies{
-		Planner:   executors[options.Planner],
-		Developer: executors[options.Developer],
-		Reviewer:  executors[options.Reviewer],
-		Checker:   process.NewChecker(runner),
-		Workspace: git.Workspace{},
-	}, nil
+		Planner: executors[options.Planner], Developer: executors[options.Developer],
+		Reviewer: executors[options.Reviewer], Checker: process.NewChecker(runner),
+		Workspace: git.Workspace{}, Persistence: persistence,
+	}
 }
 
 func selectedProviderPaths(options cli.Options) (map[cli.Provider]string, error) {

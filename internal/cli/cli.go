@@ -15,11 +15,11 @@ type Dependencies = engine.Dependencies
 // DependencyFactory builds production dependencies only after CLI syntax has
 // been validated. Tests can continue to inject Dependencies directly through
 // Run, while the composition root uses RunWithFactory.
-type DependencyFactory func(context.Context, Options) (Dependencies, error)
+type DependencyFactory func(context.Context, string, Options) (Dependencies, func() error, error)
 
 func Run(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, deps Dependencies) int {
-	return runParsed(ctx, args, workdir, version, out, errOut, func(context.Context, Options) (Dependencies, error) {
-		return deps, nil
+	return runParsed(ctx, args, workdir, version, out, errOut, func(context.Context, string, Options) (Dependencies, func() error, error) {
+		return deps, nil, nil
 	})
 }
 
@@ -51,18 +51,25 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		fmt.Fprintln(out, "reason: provider unavailable")
 		return 1
 	}
-	deps, err := factory(ctx, options)
+	deps, cleanup, err := factory(ctx, workdir, options)
 	if err != nil {
 		fmt.Fprintln(out, "state: failed")
 		fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
 		return 1
 	}
+	if cleanup == nil {
+		cleanup = func() error { return nil }
+	}
+	defer cleanup()
 	// Progress warnings, such as the skipped-checks notice, go to stderr
 	// while the run is still executing.
 	if options.Checks != nil {
 		deps.Checks = options.Checks
 	}
-	result := engine.Run(ctx, engine.RunRequest{Task: options.Task, Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut}, deps)
+	result := engine.Run(ctx, engine.RunRequest{
+		Task: options.Task, Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut,
+		OnRunCreated: func(id engine.RunID) { fmt.Fprintf(out, "run: %s\n", id) },
+	}, deps)
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)
 }

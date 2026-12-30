@@ -43,8 +43,8 @@ func TestParseOptionsPreservesCheckOrderAndLiteralArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []engine.CheckSpec{
-		{Argv: []string{"go", "test", "./pkg with space"}},
-		{Argv: []string{"printf", "%s", "$HOME", "*.go"}},
+		{Name: "go", Argv: []string{"go", "test", "./pkg with space"}},
+		{Name: "printf", Argv: []string{"printf", "%s", "$HOME", "*.go"}},
 	}
 	if !reflect.DeepEqual(opts.Checks, want) {
 		t.Fatalf("checks = %#v, want %#v", opts.Checks, want)

@@ -38,6 +38,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 	}
 	state := &runState{req: req, deps: deps, history: make([]StageRecord, 0)}
 	defer func() {
+		result.RunID = state.runID
 		result.History = state.history
 		result.ChangedPaths = state.paths
 	}()

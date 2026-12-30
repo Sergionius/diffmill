@@ -198,6 +198,33 @@ func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
 	}
 }
 
+func TestProductionPersistentLifecycleAndActiveLock(t *testing.T) {
+	dir := newProductionRepository(t)
+	bin, _ := newProviderDoubles(t, "accept")
+	withPath(t, bin)
+	old, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	var out, errOut bytes.Buffer
+	if code := runContext(context.Background(), []string{"run", "feature", "first", "--check", "fake-check"}, &out, &errOut); code != 0 {
+		t.Fatalf("first run: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "run: ") || !strings.Contains(out.String(), "state: accepted") {
+		t.Fatalf("missing durable run report: %q", out.String())
+	}
+	resources, err := openProductionStorage(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resources.close() })
+	out.Reset()
+	if code := runContext(context.Background(), []string{"run", "feature", "locked"}, &out, &errOut); code != 1 || !strings.Contains(out.String(), "state: failed") {
+		t.Fatalf("locked run: code=%d out=%q", code, out.String())
+	}
+}
+
 func TestProductionUnverifiedAndNestedWorkdir(t *testing.T) {
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "accept")
