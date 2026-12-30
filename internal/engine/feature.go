@@ -200,8 +200,14 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			if err != nil {
 				return persistenceFailure(ctx, err), true
 			}
-			if config.ContractVersion != ContractVersion || config.Task != s.req.Task || config.MaxFixes != s.req.Policy.Budget() {
+			if s.deps.RunConfig.ConfigVersion != 0 && config != s.deps.RunConfig {
 				return Result{State: domain.Failed, Reason: "resume configuration mismatch"}, true
+			}
+			if ValidateRunConfig(config) != nil || config.Task != s.req.Task || config.MaxFixes != s.req.Policy.Budget() {
+				return Result{State: domain.Failed, Reason: "resume configuration mismatch"}, true
+			}
+			if config.ConfigVersion == 0 {
+				return Result{State: domain.Failed, Reason: "resume requires an M4 run with saved models; start a new run"}, true
 			}
 			fingerprint, err := ChecksFingerprint(s.deps.Checks)
 			if err != nil || fingerprint != config.ChecksFingerprint {

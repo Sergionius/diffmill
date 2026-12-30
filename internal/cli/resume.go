@@ -14,12 +14,12 @@ func runResume(ctx context.Context, options Options, workdir string, out, errOut
 		fmt.Fprintln(out, "state: failed\nreason: persistence unavailable")
 		return 1
 	}
-	fingerprint, err := engine.ChecksFingerprint(options.Checks)
+	fingerprint, err := engine.ChecksFingerprint(deps.Checks)
 	if err != nil {
 		fmt.Fprintln(out, "state: failed\nreason: invalid checks")
 		return 1
 	}
-	if deps.RunConfig.ChecksFingerprint != fingerprint {
+	if deps.RunConfig.ChecksFingerprint != fingerprint || len(deps.Checks) != deps.RunConfig.CheckCount || len(options.Checks) != deps.RunConfig.CLIChecks {
 		fmt.Fprintln(out, "state: failed\nreason: checks do not match original run")
 		return 1
 	}

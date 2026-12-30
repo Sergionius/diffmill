@@ -42,6 +42,7 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 			code := runContext(context.Background(), []string{
 				"run", "feature", "Изменить greeting Ω", "--planner", tc.planner,
 				"--developer", tc.developer, "--reviewer", tc.reviewer,
+				"--planner-model", "test/planner", "--developer-model", "test/developer", "--reviewer-model", "test/reviewer",
 				"--check", "fake-check аргумент с пробелом Ω",
 			}, &out, &errOut)
 			if code != 0 || !strings.Contains(out.String(), "state: accepted") {
@@ -70,7 +71,7 @@ func TestProductionFailedPiReviewCannotApprove(t *testing.T) {
 	withPath(t, bin)
 	t.Chdir(dir)
 	var out, stderr bytes.Buffer
-	code := runContext(context.Background(), []string{"run", "feature", "change", "--reviewer", "pi", "--check", "fake-check"}, &out, &stderr)
+	code := runContext(context.Background(), []string{"run", "feature", "change", "--reviewer", "pi", "--reviewer-model", "test/reviewer", "--check", "fake-check"}, &out, &stderr)
 	if code != 1 || !strings.Contains(out.String(), "reason: review failed") {
 		t.Fatalf("exit=%d out=%q stderr=%q", code, out.String(), stderr.String())
 	}
@@ -86,7 +87,7 @@ func TestProductionProviderDoublesUseFreshCalls(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
-	code := runContext(context.Background(), []string{"run", "feature", "fresh", "--planner", "codex", "--developer", "omp", "--reviewer", "opencode", "--check", "fake-check"}, &out, &errOut)
+	code := runContext(context.Background(), []string{"run", "feature", "fresh", "--planner", "codex", "--planner-model", "test/planner", "--developer", "omp", "--developer-model", "test/developer", "--reviewer", "opencode", "--reviewer-model", "test/reviewer", "--check", "fake-check"}, &out, &errOut)
 	if code != 0 || !strings.Contains(out.String(), "state: accepted") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -118,7 +119,7 @@ func TestProductionRejectsIgnoredTrackedOutputBeforeWriting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
-	code := runContext(context.Background(), []string{"run", "feature", "conflict", "--planner", "pi", "--developer", "pi", "--reviewer", "pi"}, &out, &errOut)
+	code := runContext(context.Background(), []string{"run", "feature", "conflict", "--planner", "pi", "--developer", "pi", "--reviewer", "pi", "--reviewer-model", "test/reviewer"}, &out, &errOut)
 	if code != 1 || !strings.Contains(out.String(), "state: failed") || !strings.Contains(out.String(), "conflicts with Git ignore rules") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -152,7 +153,7 @@ func TestProductionAllowsIgnoredLocalMaterialWithoutAcceptingItAsDiff(t *testing
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
-	code := runContext(context.Background(), []string{"run", "feature", "local", "--planner", "pi", "--developer", "pi", "--reviewer", "pi"}, &out, &errOut)
+	code := runContext(context.Background(), []string{"run", "feature", "local", "--planner", "pi", "--developer", "pi", "--reviewer", "pi", "--reviewer-model", "test/reviewer"}, &out, &errOut)
 	if code != 3 || !strings.Contains(out.String(), "state: unverified") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -178,7 +179,7 @@ func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
 	code := runContext(context.Background(), []string{
-		"run", "feature", "Исправить Ω", "--planner", "pi", "--developer", "claude", "--reviewer", "pi",
+		"run", "feature", "Исправить Ω", "--planner", "pi", "--developer", "claude", "--developer-model", "test/developer", "--reviewer", "pi", "--reviewer-model", "test/reviewer",
 		"--check", "fake-check first arg", "--check", "fake-check second arg",
 	}, &out, &errOut)
 	if code != 1 || !strings.Contains(out.String(), "state: rejected") {
@@ -346,6 +347,21 @@ func writeExecutable(t *testing.T, path, body string) {
 func newProductionRepository(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	home := t.TempDir()
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	userConfig, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(userConfig, "diffmill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userConfig, "diffmill", "config.yaml"), []byte("version: 1\nagents:\n  planner: {engine: pi, model: test/planner}\n  developer: {engine: pi, model: test/developer}\n  reviewer: {engine: claude, model: test/reviewer}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Diffmill Test"}, {"config", "user.email", "diffmill@example.test"}, {"config", "commit.gpgsign", "false"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir

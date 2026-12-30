@@ -134,7 +134,7 @@ func TestProductionResumeEmptyPartialImplementation(t *testing.T) {
 	path := filepath.Join(bin, "claude")
 	original := string(mustProductionRead(t, path))
 	writeExecutable(t, path, "#!/bin/sh\ncat >/dev/null\nexit 1\n")
-	id := workflowID(t, workflowCLI(t, 1, "run", "feature", "recover", "--developer", "claude", "--reviewer", "pi"))
+	id := workflowID(t, workflowCLI(t, 1, "run", "feature", "recover", "--developer", "claude", "--developer-model", "test/developer", "--reviewer", "pi", "--reviewer-model", "test/reviewer"))
 	writeExecutable(t, path, original)
 	if out := workflowCLI(t, 1, "resume", id); !strings.Contains(out, "--continue-partial") {
 		t.Fatal(out)
@@ -176,7 +176,7 @@ if printf '%s' "$prompt" | grep -q 'Diffmill Fixer'; then
 else echo v1 > greeting.txt; fi
 printf '%s\n' '{"type":"system"}' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
 `)
-	id := workflowID(t, workflowCLI(t, 1, "run", "feature", "fix", "--developer", "claude", "--reviewer", "pi", "--check", "fake-check"))
+	id := workflowID(t, workflowCLI(t, 1, "run", "feature", "fix", "--developer", "claude", "--developer-model", "test/developer", "--reviewer", "pi", "--reviewer-model", "test/reviewer", "--check", "fake-check"))
 	args := []string{"resume", id, "--check", "fake-check"}
 	if out := workflowCLI(t, 1, args...); !strings.Contains(out, "--continue-partial") {
 		t.Fatal(out)

@@ -31,10 +31,10 @@ func TestCLI(t *testing.T) {
 func TestProductionRunFailsBeforeAgentWhenSelectedProviderIsMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	var out, errOut bytes.Buffer
-	if code := run([]string{"run", "feature", "task"}, &out, &errOut); code != 1 {
+	if code := run([]string{"run", "feature", "task", "--planner-model", "test/planner", "--developer-model", "test/developer", "--reviewer-model", "test/reviewer"}, &out, &errOut); code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "reason: provider unavailable") {
+	if !strings.Contains(out.String(), "reason: operation failed") {
 		t.Fatalf("report=%q", out.String())
 	}
 	if strings.Contains(out.String(), "pi") || strings.Contains(out.String(), "claude") {

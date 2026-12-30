@@ -89,14 +89,17 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		return runLogs(ctx, options, out, deps)
 	}
 	if options.Command == "resume" {
-		deps.Checks = options.Checks
 		return runResume(ctx, options, workdir, out, errOut, deps)
 	}
-	if options.Checks != nil {
+	if options.Checks != nil && deps.Checks == nil {
 		deps.Checks = options.Checks
 	}
+	policy := domain.DefaultPolicy()
+	if deps.RunConfig.ConfigVersion != 0 {
+		policy = domain.WithMaxFixes(deps.RunConfig.MaxFixes)
+	}
 	result := engine.Run(ctx, engine.RunRequest{
-		Task: options.Task, Workdir: workdir, Policy: domain.DefaultPolicy(), Warnings: errOut,
+		Task: options.Task, Workdir: workdir, Policy: policy, Warnings: errOut,
 		OnRunCreated: func(id engine.RunID) { fmt.Fprintf(out, "run: %s\n", id) },
 	}, deps)
 	fmt.Fprint(out, Report(result))

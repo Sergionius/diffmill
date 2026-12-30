@@ -86,7 +86,7 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 			return EffectiveConfig{}, fmt.Errorf("%s: %w", role, err)
 		}
 		if setting.Model == "" {
-			return EffectiveConfig{}, fmt.Errorf("%s model is required; configure it or use --%s-model", role, role)
+			return EffectiveConfig{}, fmt.Errorf("%s model is required; configure %s.model or use --%s-model", role, role, role)
 		}
 		if err := validateModel(setting.Provider, setting.Model); err != nil {
 			return EffectiveConfig{}, fmt.Errorf("%s model: %w", role, err)
