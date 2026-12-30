@@ -55,6 +55,12 @@ type Options struct {
 // are parsed as command lines without shell interpretation.
 func ParseOptions(args []string) (Options, error) {
 	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude}
+	if len(args) >= 1 && args[0] == "init" {
+		if len(args) != 1 {
+			return Options{}, fmt.Errorf("init accepts no arguments")
+		}
+		return Options{Command: "init"}, nil
+	}
 	if len(args) >= 1 && (args[0] == "resume") {
 		opts.Command = "resume"
 		if len(args) < 2 {

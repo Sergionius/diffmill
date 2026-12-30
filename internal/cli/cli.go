@@ -3,10 +3,13 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/Sergionius/diffmill/internal/domain"
-	"github.com/Sergionius/diffmill/internal/engine"
 	"io"
 	"os/exec"
+
+	"github.com/Sergionius/diffmill/internal/adapters/git"
+	"github.com/Sergionius/diffmill/internal/config"
+	"github.com/Sergionius/diffmill/internal/domain"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 // Dependencies are supplied by the composition root or tests.
@@ -45,6 +48,22 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		fmt.Fprintln(errOut, err)
 		fmt.Fprint(errOut, Help)
 		return 2
+	}
+	if options.Command == "init" {
+		root, err := (git.Workspace{}).Root(ctx, workdir)
+		if err != nil {
+			fmt.Fprintln(out, "state: failed")
+			fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
+			return 1
+		}
+		path, err := config.CreateProjectConfig(root)
+		if err != nil {
+			fmt.Fprintln(out, "state: failed")
+			fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
+			return 1
+		}
+		fmt.Fprintf(out, config.InitInstructions, path)
+		return 0
 	}
 	if factory == nil {
 		fmt.Fprintln(out, "state: failed")
@@ -88,6 +107,7 @@ const Help = `Diffmill — local-first software factory for coding agents
 
 Usage:
   diffmill [--help | --version | doctor]
+  diffmill init
   diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
   diffmill status [run-id]
   diffmill logs <run-id> [--attempt N]
