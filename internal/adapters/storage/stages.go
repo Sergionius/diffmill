@@ -1,0 +1,175 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/Sergionius/diffmill/internal/engine"
+)
+
+func (s *SQLiteStore) BeginStage(ctx context.Context, runID engine.RunID, start engine.StageStart) error {
+	if !validRunID(runID) || start.RunID != runID || !start.AttemptID.Valid() || !start.StageID.Valid() || !start.InvocationID.Valid() || start.Kind == "" || start.Attempt < 1 || start.Fix < 0 {
+		return fmt.Errorf("invalid stage start")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin stage: %w", err)
+	}
+	defer rollback(tx)
+	var exists int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM runs WHERE run_id = ?", string(runID)).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("verify run: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO attempts(run_id, attempt, attempt_id) VALUES (?, ?, ?)
+		ON CONFLICT(run_id, attempt) DO NOTHING`, string(runID), int(start.Attempt), string(start.AttemptID))
+	if err != nil {
+		return fmt.Errorf("insert attempt: %w", err)
+	}
+	var attemptID string
+	if err := tx.QueryRowContext(ctx, "SELECT attempt_id FROM attempts WHERE run_id = ? AND attempt = ?", string(runID), int(start.Attempt)).Scan(&attemptID); err != nil || attemptID != string(start.AttemptID) {
+		return fmt.Errorf("attempt identity conflicts")
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO stages
+		(run_id, attempt, stage_id, invocation_id, kind, fix_number, status, outcome, event_order)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(event_order), 0) + 1 FROM stages WHERE run_id = ?))`, string(runID), int(start.Attempt), string(start.StageID), string(start.InvocationID),
+		string(start.Kind), int(start.Fix), string(engine.InvocationStarted), string(engine.OutcomeStarted), string(runID))
+	if err != nil {
+		return fmt.Errorf("record stage start: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit stage start: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, invocationID engine.InvocationID, result engine.StageResult) error {
+	if !validRunID(runID) || !invocationID.Valid() || !validInvocationStatus(result.Status) || !validWorkflowOutcome(result.Outcome) || result.Status == engine.InvocationStarted || result.Outcome == engine.OutcomeStarted {
+		return fmt.Errorf("invalid stage result")
+	}
+	data, err := json.Marshal(result.Checkpoint)
+	if err != nil {
+		return fmt.Errorf("encode checkpoint: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin stage completion: %w", err)
+	}
+	defer rollback(tx)
+	res, err := tx.ExecContext(ctx, `UPDATE stages SET status = ?, outcome = ?, completed_at = ?
+		WHERE run_id = ? AND invocation_id = ? AND status = ?`, string(result.Status), string(result.Outcome), time.Now().UTC().Format(time.RFC3339Nano),
+		string(runID), string(invocationID), string(engine.InvocationStarted))
+	if err != nil {
+		return fmt.Errorf("complete stage: %w", err)
+	}
+	count, err := res.RowsAffected()
+	if err != nil || count != 1 {
+		return fmt.Errorf("stage is missing or already completed")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run_id, invocation_id, checkpoint_json) VALUES (?, ?, ?)`, string(runID), string(invocationID), string(data)); err != nil {
+		return fmt.Errorf("record checkpoint: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit stage completion: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) LoadCheckpoint(ctx context.Context, runID engine.RunID) (engine.Checkpoint, error) {
+	if !validRunID(runID) {
+		return engine.Checkpoint{}, fmt.Errorf("invalid run ID")
+	}
+	var data string
+	err := s.db.QueryRowContext(ctx, `SELECT c.checkpoint_json FROM checkpoints c JOIN stages s ON s.run_id = c.run_id AND s.invocation_id = c.invocation_id WHERE c.run_id = ? AND s.status = ? ORDER BY s.started_at DESC, s.invocation_id DESC LIMIT 1`, string(runID), string(engine.InvocationConfirmed)).Scan(&data)
+	if err == sql.ErrNoRows {
+		return engine.Checkpoint{}, ErrNotFound
+	}
+	if err != nil {
+		return engine.Checkpoint{}, fmt.Errorf("load checkpoint: %w", err)
+	}
+	var checkpoint engine.Checkpoint
+	if err := json.Unmarshal([]byte(data), &checkpoint); err != nil {
+		return engine.Checkpoint{}, fmt.Errorf("invalid stored checkpoint")
+	}
+	return checkpoint, nil
+}
+
+func (s *SQLiteStore) History(ctx context.Context, runID engine.RunID) ([]engine.StageHistoryEntry, error) {
+	if !validRunID(runID) {
+		return nil, fmt.Errorf("invalid run ID")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT attempt, stage_id, invocation_id, kind, fix_number, status, outcome FROM stages WHERE run_id = ? ORDER BY event_order`, string(runID))
+	if err != nil {
+		return nil, fmt.Errorf("read stage history: %w", err)
+	}
+	defer rows.Close()
+	var history []engine.StageHistoryEntry
+	for rows.Next() {
+		var entry engine.StageHistoryEntry
+		var attempt, fix int
+		var stageID, invocationID, kind, status, outcome string
+		if err := rows.Scan(&attempt, &stageID, &invocationID, &kind, &fix, &status, &outcome); err != nil {
+			return nil, fmt.Errorf("read stage history row: %w", err)
+		}
+		var attemptID string
+		if err := s.db.QueryRowContext(ctx, "SELECT attempt_id FROM attempts WHERE run_id = ? AND attempt = ?", string(runID), attempt).Scan(&attemptID); err != nil {
+			return nil, fmt.Errorf("read attempt identity: %w", err)
+		}
+		entry = engine.StageHistoryEntry{RunID: runID, AttemptID: engine.AttemptID(attemptID), StageID: engine.StageID(stageID), InvocationID: engine.InvocationID(invocationID), Kind: engine.StageKind(kind), Attempt: engine.LogicalAttempt(attempt), Fix: engine.FixNumber(fix), Status: engine.InvocationStatus(status), Outcome: engine.WorkflowOutcome(outcome)}
+		history = append(history, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read stage history: %w", err)
+	}
+	return history, nil
+}
+
+func (s *SQLiteStore) SaveArtifact(ctx context.Context, runID engine.RunID, attempt engine.LogicalAttempt, artifact engine.RunArtifact) error {
+	if !validRunID(runID) || attempt < 1 || artifact.Name == "" || len(artifact.Name) > 128 {
+		return fmt.Errorf("invalid artifact")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx)
+	attemptID := engine.AttemptID(fmt.Sprintf("attempt-%d", attempt))
+	_, err = tx.ExecContext(ctx, `INSERT INTO attempts(run_id, attempt, attempt_id) VALUES (?, ?, ?) ON CONFLICT(run_id, attempt) DO NOTHING`, string(runID), int(attempt), string(attemptID))
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO artifacts(run_id, attempt, name, private, content) VALUES (?, ?, ?, ?, ?)`, string(runID), int(attempt), artifact.Name, boolInt(artifact.Private), artifact.Content)
+	}
+	if err != nil {
+		return fmt.Errorf("save artifact: %w", err)
+	}
+	return tx.Commit()
+}
+
+func validInvocationStatus(status engine.InvocationStatus) bool {
+	switch status {
+	case engine.InvocationConfirmed, engine.InvocationTechnicalError, engine.InvocationInterrupted, engine.InvocationFinal:
+		return true
+	default:
+		return false
+	}
+}
+
+func validWorkflowOutcome(outcome engine.WorkflowOutcome) bool {
+	switch outcome {
+	case engine.OutcomeConfirmed, engine.OutcomeTechnicalError, engine.OutcomeInterrupted, engine.OutcomeFinal:
+		return true
+	default:
+		return false
+	}
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
