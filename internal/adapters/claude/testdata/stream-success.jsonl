@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","tools":["Read"]}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Review complete"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Review complete"}
