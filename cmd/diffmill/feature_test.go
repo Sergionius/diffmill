@@ -580,7 +580,11 @@ func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
 type plannerFunc func(context.Context, engine.PlanRequest) (engine.PlanResult, error)
 
 func (f plannerFunc) Plan(ctx context.Context, r engine.PlanRequest) (engine.PlanResult, error) {
-	return f(ctx, r)
+	result, err := f(ctx, r)
+	if err == nil && result.Outputs == nil {
+		result.Outputs = []engine.PlannedOutput{{Path: "greeting.txt", Kind: engine.TrackedResult}}
+	}
+	return result, err
 }
 
 type developerFunc func(context.Context, engine.DeveloperRequest) (engine.DeveloperResult, error)

@@ -126,7 +126,9 @@ printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"plan"}]}}'
+if printf '%s' "$line" | grep -q 'Diffmill Planner'; then plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; else plan='plan'; fi
+escaped=$(printf '%s' "$plan" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
 if printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then
   if [ "$FAKE_MODE" = budget ]; then
     n=$(grep -c 'Diffmill Reviewer' "$FAKE_LOG" 2>/dev/null || true)
@@ -151,6 +153,7 @@ review=0
 if printf '%s' "$prompt" | grep -q 'Diffmill Reviewer'; then review=1; fi
 if [ "$review" = 1 ] && [ "$FAKE_MODE" = budget ]; then n=$(grep -c 'Diffmill Reviewer' "$FAKE_LOG" 2>/dev/null || true); if [ "$n" -lt 2 ]; then result='{"verdict":"request-changes","findings":["SECRET-CONTROL finding"]}'; else result='{"verdict":"request-changes","findings":["again"]}'; fi; else result='{"verdict":"approve","findings":[]}'; fi
 printf '%s\n' '{"type":"system"}'
+if printf '%s' "$prompt" | grep -q 'Diffmill Planner'; then result='{"plan":"summary","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":%s}\n' "$(printf '%s' "${result:-summary}" | sed 's/"/\\"/g' | sed 's/^/"/;s/$/"/')"
 `
 	check := `#!/bin/sh

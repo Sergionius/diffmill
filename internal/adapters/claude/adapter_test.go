@@ -15,7 +15,11 @@ import (
 func testClaudeScript(t *testing.T, output string) string {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "fake-claude")
-	contents := "#!/bin/sh\ncat >/dev/null\n" + output
+	planner := "0"
+	if strings.Contains(output, `"result":"final"`) {
+		planner = "1"
+	}
+	contents := "#!/bin/sh\nPLANNER=" + planner + "\nprompt=$(cat)\nif printf '%s' \"$prompt\" | grep -q 'Diffmill Planner' && [ \"$PLANNER\" = 1 ]; then printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{\\\"plan\\\":\\\"final\\\",\\\"outputs\\\":[{\\\"path\\\":\\\"result.txt\\\",\\\"kind\\\":\\\"tracked\\\"}]}\"}'; else\n" + output + "fi\n"
 	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
 	}

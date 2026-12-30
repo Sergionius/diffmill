@@ -100,6 +100,34 @@ func TestSnapshotTracksFilesModesAndIgnoresIgnoredFiles(t *testing.T) {
 	}
 }
 
+func TestPathStatusUsesGitForIgnoredMissingAndTrackedPaths(t *testing.T) {
+	ctx := context.Background()
+	ws := Workspace{}
+	dir := gitTestRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("docs/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, dir, "add", ".gitignore")
+	gitTest(t, dir, "commit", "-q", "-m", "ignore docs")
+	base, err := ws.Baseline(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := ws.PathStatus(ctx, dir, base, []string{"docs/result.md", "greeting.txt", "new.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !statuses[0].Ignored || statuses[0].Tracked || statuses[0].Untracked {
+		t.Fatalf("ignored missing path=%+v", statuses[0])
+	}
+	if !statuses[1].Tracked || statuses[1].Ignored {
+		t.Fatalf("tracked path=%+v", statuses[1])
+	}
+	if statuses[2].Tracked || statuses[2].Ignored || statuses[2].Untracked {
+		t.Fatalf("missing untracked path=%+v", statuses[2])
+	}
+}
+
 func TestVerifyDetectsHEADBranchAndIndexChanges(t *testing.T) {
 	ctx := context.Background()
 	ws := Workspace{}

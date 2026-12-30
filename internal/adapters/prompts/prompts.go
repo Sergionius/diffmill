@@ -44,6 +44,7 @@ func Implement(req engine.DeveloperRequest) (string, error) {
 		field("TASK", req.Task),
 		field("PLAN", req.Plan),
 		field("WORKDIR", req.Workdir),
+		field("PLANNED_OUTPUTS", renderOutputs(req.Outputs)),
 	), nil
 }
 
@@ -68,6 +69,7 @@ func Fix(req engine.DeveloperRequest) (string, error) {
 		field("WORKDIR", req.Workdir),
 		field("DIFF", req.Diff),
 		field("ATTEMPT", strconv.Itoa(req.Attempt)),
+		field("PLANNED_OUTPUTS", renderOutputs(req.Outputs)),
 		field("FIX_CONTEXT", context),
 	), nil
 }
@@ -148,6 +150,20 @@ func renderFixContext(context *engine.FixContext) (string, error) {
 		field("KIND", "review-findings"),
 		field("FINDINGS", strings.Join(findings, "\n")),
 	), nil
+}
+
+func renderOutputs(outputs []engine.PlannedOutput) string {
+	if len(outputs) == 0 {
+		return "none"
+	}
+	var b strings.Builder
+	for i, output := range outputs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "%d. path=%q kind=%s", i+1, output.Path, output.Kind)
+	}
+	return b.String()
 }
 
 func renderChecks(checks []engine.CheckResult) string {

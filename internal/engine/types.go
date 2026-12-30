@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/Sergionius/diffmill/internal/domain"
@@ -15,9 +18,52 @@ const (
 )
 
 type PlanRequest struct{ Task, Workdir string }
-type PlanResult struct{ Plan string }
+
+type OutputKind string
+
+const (
+	TrackedResult OutputKind = "tracked"
+	LocalMaterial OutputKind = "local"
+)
+
+type PlannedOutput struct {
+	Path string     `json:"path"`
+	Kind OutputKind `json:"kind"`
+}
+
+type PlanResult struct {
+	Plan    string
+	Outputs []PlannedOutput
+}
+
+func DecodePlanResult(raw string) (PlanResult, error) {
+	var value struct {
+		Plan    string          `json:"plan"`
+		Outputs []PlannedOutput `json:"outputs"`
+	}
+	decoder := json.NewDecoder(bytes.NewBufferString(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return PlanResult{}, fmt.Errorf("invalid plan result")
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return PlanResult{}, fmt.Errorf("invalid plan result")
+	}
+	if value.Plan == "" || value.Outputs == nil {
+		return PlanResult{}, fmt.Errorf("invalid plan result")
+	}
+	for _, output := range value.Outputs {
+		if output.Path == "" || (output.Kind != TrackedResult && output.Kind != LocalMaterial) {
+			return PlanResult{}, fmt.Errorf("invalid plan result")
+		}
+	}
+	return PlanResult{Plan: value.Plan, Outputs: value.Outputs}, nil
+}
+
 type DeveloperRequest struct {
 	Task, Plan, Workdir, Diff string
+	Outputs                   []PlannedOutput
 	Phase                     DevelopmentPhase
 	Attempt                   int
 	// FixContext is the single reason channel for a fix attempt: either the
@@ -137,5 +183,6 @@ var (
 	ErrDirtyWorkspace = errors.New("working tree and index must be clean")
 	// ErrBinaryChange means the attempt contains binary changes that the
 	// engine does not support. Paths are returned separately in Comparison.
-	ErrBinaryChange = errors.New("binary changes are not supported")
+	ErrBinaryChange   = errors.New("binary changes are not supported")
+	ErrOutputConflict = errors.New("required tracked result conflicts with Git ignore rules")
 )

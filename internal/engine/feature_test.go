@@ -36,6 +36,38 @@ func (w *memoryWorkspace) Diff(context.Context, string, Baseline, Snapshot) (Com
 	return Comparison{Diff: "diff from baseline", ChangedPaths: []string{"feature.txt"}}, nil
 }
 
+type outputMemoryWorkspace struct {
+	memoryWorkspace
+	statuses []PathStatus
+}
+
+func (w *outputMemoryWorkspace) Baseline(context.Context, string) (Baseline, error) {
+	return Baseline{Head: "head", Branch: "main", Index: "tree", Root: "."}, nil
+}
+
+func (w *outputMemoryWorkspace) PathStatus(context.Context, string, Baseline, []string) ([]PathStatus, error) {
+	return append([]PathStatus(nil), w.statuses...), nil
+}
+
+func TestRunRejectsIgnoredRequiredOutputBeforeDeveloper(t *testing.T) {
+	workspace := &outputMemoryWorkspace{statuses: []PathStatus{{Path: "docs/result.md", Ignored: true}}}
+	developerCalls := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) {
+			return PlanResult{Plan: "plan", Outputs: []PlannedOutput{{Path: "docs/result.md", Kind: TrackedResult}}}, nil
+		}),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			developerCalls++
+			return DeveloperResult{}, nil
+		}),
+		Reviewer:  reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) { return ReviewResult{}, nil }),
+		Workspace: workspace,
+	})
+	if result.State != domain.Failed || result.Reason != ErrOutputConflict.Error() || developerCalls != 0 {
+		t.Fatalf("result=%+v developerCalls=%d", result, developerCalls)
+	}
+}
+
 type plannerStub func(context.Context, PlanRequest) (PlanResult, error)
 
 func (f plannerStub) Plan(ctx context.Context, req PlanRequest) (PlanResult, error) {

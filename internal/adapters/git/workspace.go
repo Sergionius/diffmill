@@ -71,6 +71,38 @@ func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, err
 	}, nil
 }
 
+func (Workspace) PathStatus(ctx context.Context, dir string, baseline engine.Baseline, paths []string) ([]engine.PathStatus, error) {
+	root, err := repositoryRoot(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]engine.PathStatus, 0, len(paths))
+	for _, path := range paths {
+		tracked := false
+		if _, _, err := command(ctx, root, nil, "ls-files", "--error-unmatch", "--", path); err == nil {
+			tracked = true
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		ignored := false
+		if _, _, err := command(ctx, root, nil, "check-ignore", "--no-index", "--quiet", "--", path); err == nil {
+			ignored = true
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		untracked := false
+		if !tracked && !ignored {
+			_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
+			untracked = err == nil
+			if err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		result = append(result, engine.PathStatus{Path: path, Tracked: tracked, Untracked: untracked, Ignored: ignored})
+	}
+	return result, nil
+}
+
 func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baseline) error {
 	root, err := repositoryRoot(ctx, dir)
 	if err != nil {

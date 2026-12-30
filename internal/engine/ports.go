@@ -30,6 +30,13 @@ type Comparison struct {
 	ChangedPaths []string
 }
 
+type PathStatus struct {
+	Path      string
+	Tracked   bool
+	Untracked bool
+	Ignored   bool
+}
+
 // Workspace separates capturing the identifier of the current working copy
 // state (Snapshot) from obtaining the details of an already captured
 // snapshot (Diff). Diff receives the explicit target snapshot identifier and
@@ -40,6 +47,10 @@ type Workspace interface {
 	Verify(context.Context, string, Baseline) error
 	Snapshot(context.Context, string, Baseline) (Snapshot, error)
 	Diff(context.Context, string, Baseline, Snapshot) (Comparison, error)
+}
+
+type OutputWorkspace interface {
+	PathStatus(context.Context, string, Baseline, []string) ([]PathStatus, error)
 }
 
 // Dependencies are the explicitly assembled workflow dependencies. Checks

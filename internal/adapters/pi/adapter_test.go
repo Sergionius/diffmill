@@ -20,7 +20,9 @@ IFS= read -r request
 id=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 printf '%s\n' '{"type":"agent_start"}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"result"}]}}'
+if printf '%s' "$request" | grep -q 'Diffmill Planner'; then result='{"plan":"result","outputs":[{"path":"result.txt","kind":"tracked"}]}' ; else result='result'; fi
+escaped=$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
 printf '%s\n' '{"type":"agent_settled"}'
 IFS= read -r ignored || :
 `

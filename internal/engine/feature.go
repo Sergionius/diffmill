@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +21,7 @@ type runState struct {
 	deps     Dependencies
 	baseline Baseline
 	plan     string
+	outputs  []PlannedOutput
 	fixes    int
 	expected Snapshot
 	paths    []string
@@ -150,7 +152,28 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 		s.history[len(s.history)-1].Failed = true
 		return terminalError(ctx, err, "workspace changed unexpectedly"), true
 	}
-	s.plan = planText
+	outputs := planned.Outputs
+	var statuses []PathStatus
+	outputWorkspace, hasOutputStatus := s.deps.Workspace.(OutputWorkspace)
+	if hasOutputStatus {
+		outputs, err = validatePlannedOutputs(planned.Outputs, s.baseline.Root)
+		if err != nil {
+			s.history[len(s.history)-1].Failed = true
+			return terminalError(ctx, err, "invalid plan outputs"), true
+		}
+		statuses, err = outputWorkspace.PathStatus(ctx, s.req.Workdir, s.baseline, outputPaths(outputs))
+		if err != nil {
+			s.history[len(s.history)-1].Failed = true
+			return terminalError(ctx, err, "cannot inspect planned outputs"), true
+		}
+	}
+	for _, status := range statuses {
+		if status.Ignored && !status.Tracked && outputKind(outputs, status.Path) == TrackedResult {
+			s.history[len(s.history)-1].Failed = true
+			return terminalError(ctx, ErrOutputConflict, "invalid plan outputs"), true
+		}
+	}
+	s.plan, s.outputs = planText, outputs
 	return Result{}, false
 }
 
@@ -160,7 +183,7 @@ func (s *runState) implementStage(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
-	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Phase: Implement}); err != nil {
+	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Phase: Implement}); err != nil {
 		s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1, Failed: true})
 		return terminalError(ctx, err, "implementation failed"), true
 	}
@@ -327,7 +350,7 @@ func (s *runState) fixAttempt(ctx context.Context, comparison Comparison, expect
 	// The structured fix context is the single reason channel: the original
 	// task, plan, fix number and the full current diff are repeated on every
 	// attempt, and the bounded context never aliases the run history.
-	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: s.fixes, FixContext: reason}
+	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: s.fixes, FixContext: reason}
 	if _, err := s.deps.Developer.Develop(ctx, request); err != nil {
 		s.history = append(s.history, StageRecord{Stage: "fix", Attempt: s.fixes, Failed: true})
 		return terminalError(ctx, err, "fix failed"), true
@@ -469,9 +492,56 @@ func safeFailure(err error, fallback string) string {
 		return ErrDirtyWorkspace.Error()
 	case errors.Is(err, ErrBinaryChange):
 		return ErrBinaryChange.Error()
+	case errors.Is(err, ErrOutputConflict):
+		return ErrOutputConflict.Error()
 	default:
 		return fallback
 	}
+}
+
+func outputPaths(outputs []PlannedOutput) []string {
+	paths := make([]string, len(outputs))
+	for i, output := range outputs {
+		paths[i] = output.Path
+	}
+	return paths
+}
+
+func outputKind(outputs []PlannedOutput, path string) OutputKind {
+	for _, output := range outputs {
+		if output.Path == path {
+			return output.Kind
+		}
+	}
+	return ""
+}
+
+func validatePlannedOutputs(outputs []PlannedOutput, root string) ([]PlannedOutput, error) {
+	if len(outputs) == 0 || strings.TrimSpace(root) == "" {
+		return nil, errors.New("plan outputs are required")
+	}
+	canonical, err := filepath.Abs(root)
+	if err != nil {
+		return nil, errors.New("plan outputs are invalid")
+	}
+	seen := make(map[string]struct{}, len(outputs))
+	validated := make([]PlannedOutput, 0, len(outputs))
+	for _, output := range outputs {
+		path := strings.TrimSpace(output.Path)
+		if path == "" || filepath.IsAbs(path) || filepath.Clean(path) != path || path == "." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || path == ".." {
+			return nil, errors.New("plan outputs are invalid")
+		}
+		full, err := filepath.Abs(filepath.Join(canonical, filepath.FromSlash(path)))
+		if err != nil || full != canonical && !strings.HasPrefix(full, canonical+string(filepath.Separator)) {
+			return nil, errors.New("plan outputs are invalid")
+		}
+		if _, ok := seen[path]; ok || (output.Kind != TrackedResult && output.Kind != LocalMaterial) {
+			return nil, errors.New("plan outputs are invalid")
+		}
+		seen[path] = struct{}{}
+		validated = append(validated, PlannedOutput{Path: path, Kind: output.Kind})
+	}
+	return validated, nil
 }
 
 func validate(req RunRequest, d Dependencies) error {

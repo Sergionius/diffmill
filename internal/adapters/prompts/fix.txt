@@ -10,4 +10,6 @@ ALLOWED ACTIONS
 - Read and modify project files and run commands needed to diagnose and validate this fix.
 
 RESULT FORMAT
+- Preserve the planner's output classification: tracked results are required task outputs, while local materials remain local and do not count as acceptance evidence.
+- Do not change the Git index or history, use `git add -f`, modify `.gitignore`, or bypass project restrictions.
 - After making changes, return a brief plain-text summary of what changed and validation performed.

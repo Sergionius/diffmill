@@ -10,4 +10,6 @@ ALLOWED ACTIONS
 - Read files, inspect repository metadata, and run non-mutating inspection commands only.
 
 RESULT FORMAT
-- Return only the plan text. Include the relevant files, intended changes, and validation approach.
+- Return exactly one JSON object and nothing else: {"plan":"plain-text implementation plan","outputs":[{"path":"relative/path","kind":"tracked|local"}]}
+- `tracked` is a required task result for normal repository diff acceptance; `local` is an auxiliary material that remains outside Git acceptance.
+- Include every expected output path, use relative paths only, and do not claim that changes were made.

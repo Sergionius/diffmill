@@ -49,7 +49,10 @@ func (a Adapter) Plan(ctx context.Context, req engine.PlanRequest) (engine.PlanR
 		return engine.PlanResult{}, err
 	}
 	text, err := a.call(ctx, req.Workdir, prompt, readOnlyTools)
-	return engine.PlanResult{Plan: text}, err
+	if err != nil {
+		return engine.PlanResult{}, err
+	}
+	return engine.DecodePlanResult(text)
 }
 
 func (a Adapter) Develop(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
@@ -65,6 +68,7 @@ func (a Adapter) Develop(ctx context.Context, req engine.DeveloperRequest) (engi
 	if err != nil {
 		return engine.DeveloperResult{}, err
 	}
+	req.Outputs = append([]engine.PlannedOutput(nil), req.Outputs...)
 	text, err := a.call(ctx, req.Workdir, prompt, developerTools)
 	return engine.DeveloperResult{Summary: text}, err
 }
