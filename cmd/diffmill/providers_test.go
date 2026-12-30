@@ -33,6 +33,21 @@ func TestSelectedProviderPathsOnlyRequireChosenCLIs(t *testing.T) {
 	}
 }
 
+func TestConfiguredOpenCodeDoesNotFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	deps, err := productionDependencies(t.Context(), cli.Options{
+		Planner: cli.ProviderOpenCode, Developer: cli.ProviderOpenCode, Reviewer: cli.ProviderOpenCode,
+	})
+	if err != nil || deps.Planner == nil || deps.Developer == nil || deps.Reviewer == nil {
+		t.Fatalf("deps=%+v error=%v", deps, err)
+	}
+}
+
 func TestConfiguredCodexDoesNotFallback(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")

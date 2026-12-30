@@ -1,0 +1,123 @@
+package opencode
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Sergionius/diffmill/internal/adapters/process"
+)
+
+type stream struct {
+	final    strings.Builder
+	stepDone bool
+	terminal error
+	activity chan<- process.ActivityEvent
+	tools    map[string]bool
+}
+
+func newStream(activity chan<- process.ActivityEvent) *stream {
+	return &stream{activity: activity, tools: make(map[string]bool)}
+}
+
+func (s *stream) record(line []byte) error {
+	if len(strings.TrimSpace(string(line))) == 0 {
+		return nil
+	}
+	var event map[string]any
+	if err := json.Unmarshal(line, &event); err != nil {
+		return fmt.Errorf("decode OpenCode JSON event: %w", err)
+	}
+	typ, _ := event["type"].(string)
+	part, _ := event["part"].(map[string]any)
+	partType, _ := part["type"].(string)
+	switch typ {
+	case "step_start":
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	case "text":
+		return s.recordText(part)
+	case "tool_use":
+		return s.recordTool(part)
+	case "step_finish":
+		reason, _ := part["reason"].(string)
+		if reason != "stop" {
+			s.terminal = fmt.Errorf("OpenCode step finished with %s", reasonOrUnknown(reason))
+		} else {
+			s.stepDone = true
+		}
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	case "error":
+		s.terminal = errors.New("OpenCode reported a terminal error")
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	default:
+		// Some releases use the part type as the event type. Accept only the
+		// documented message-part shapes; unknown JSON never establishes finality.
+		if partType == "text" {
+			return s.recordText(part)
+		}
+		if partType == "tool" {
+			return s.recordTool(part)
+		}
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	}
+}
+
+func (s *stream) recordText(part map[string]any) error {
+	text, _ := part["text"].(string)
+	if strings.TrimSpace(text) != "" {
+		s.final.WriteString(text)
+	}
+	return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+}
+
+func (s *stream) recordTool(part map[string]any) error {
+	id, _ := part["callID"].(string)
+	state, _ := part["state"].(map[string]any)
+	status, _ := state["status"].(string)
+	switch status {
+	case "running", "pending":
+		if id != "" {
+			s.tools[id] = true
+		}
+		return s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: id})
+	case "completed", "error":
+		if id != "" && s.tools[id] {
+			delete(s.tools, id)
+			return s.send(process.ActivityEvent{Kind: process.ActivityToolFinished, ToolID: id})
+		}
+	}
+	return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+}
+
+func (s *stream) send(event process.ActivityEvent) error {
+	if s.activity == nil {
+		return nil
+	}
+	select {
+	case s.activity <- event:
+		return nil
+	default:
+		return errors.New("OpenCode activity event queue overflow")
+	}
+}
+
+func (s *stream) validate() error {
+	if s.terminal != nil {
+		return s.terminal
+	}
+	if !s.stepDone {
+		return errors.New("OpenCode successful step_finish event is missing")
+	}
+	if strings.TrimSpace(s.final.String()) == "" {
+		return errors.New("OpenCode final response is missing")
+	}
+	return nil
+}
+
+func reasonOrUnknown(reason string) string {
+	if reason == "" {
+		return "unknown"
+	}
+	return reason
+}
