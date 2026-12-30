@@ -9,6 +9,7 @@ import (
 	"github.com/Sergionius/diffmill/internal/adapters/claude"
 	"github.com/Sergionius/diffmill/internal/adapters/codex"
 	"github.com/Sergionius/diffmill/internal/adapters/git"
+	"github.com/Sergionius/diffmill/internal/adapters/omp"
 	"github.com/Sergionius/diffmill/internal/adapters/opencode"
 	"github.com/Sergionius/diffmill/internal/adapters/pi"
 	"github.com/Sergionius/diffmill/internal/adapters/process"
@@ -40,7 +41,10 @@ var providerRegistry = map[cli.Provider]providerSpec{
 		executable: "codex",
 		new:        func(path string, runner process.Runner) cli.Executor { return codex.New(path, runner) },
 	},
-	cli.ProviderOMP: {executable: "omp"},
+	cli.ProviderOMP: {
+		executable: "omp",
+		new:        func(path string, runner process.Runner) cli.Executor { return omp.New(path, runner) },
+	},
 	cli.ProviderOpenCode: {
 		executable: "opencode",
 		new:        func(path string, runner process.Runner) cli.Executor { return opencode.New(path, runner) },

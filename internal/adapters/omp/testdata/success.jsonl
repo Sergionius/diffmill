@@ -1,0 +1,6 @@
+{"type":"ready","protocolVersion":1}
+{"type":"tool_execution_start","toolCallId":"tool-1","toolName":"read"}
+{"type":"tool_execution_end","toolCallId":"tool-1","toolName":"read"}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"plan\":\"final\",\"outputs\":[{\"path\":\"result.txt\",\"kind\":\"tracked\"}]}"}],"stopReason":"stop"}}
+{"type":"agent_end","messages":[],"yielded":true,"isTerminal":true}
+{"type":"prompt_result","id":"diffmill","agentInvoked":true,"status":"completed","sessionSettled":true}

@@ -48,6 +48,21 @@ func TestConfiguredOpenCodeDoesNotFallback(t *testing.T) {
 	}
 }
 
+func TestConfiguredOMPDoesNotFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "omp")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	deps, err := productionDependencies(t.Context(), cli.Options{
+		Planner: cli.ProviderOMP, Developer: cli.ProviderOMP, Reviewer: cli.ProviderOMP,
+	})
+	if err != nil || deps.Planner == nil || deps.Developer == nil || deps.Reviewer == nil {
+		t.Fatalf("deps=%+v error=%v", deps, err)
+	}
+}
+
 func TestConfiguredCodexDoesNotFallback(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")

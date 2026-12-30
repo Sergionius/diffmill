@@ -1,0 +1,1 @@
+This fixture is synthetic and anonymized from the documented Oh My Pi RPC protocol in `can1357/oh-my-pi` v19.9.0 (`docs/rpc.md` and generated RPC wire types). It contains no model output or credentials and does not claim live-provider compatibility.
