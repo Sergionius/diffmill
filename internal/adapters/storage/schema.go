@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -67,6 +67,36 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS stages_run_order ON stages(run_id, event_order);
 CREATE INDEX IF NOT EXISTS attempts_run_order ON attempts(run_id, attempt);
+CREATE TABLE IF NOT EXISTS events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL,
+  invocation_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  stage_status TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  check_index INTEGER NOT NULL DEFAULT 0,
+  exit_code INTEGER NOT NULL DEFAULT 0,
+  verdict TEXT NOT NULL DEFAULT '',
+  error_category TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  UNIQUE(run_id, invocation_id, kind),
+  FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt),
+  FOREIGN KEY (run_id, invocation_id) REFERENCES stages(run_id, invocation_id)
+);
+CREATE INDEX IF NOT EXISTS events_run_order ON events(run_id, event_id);
+CREATE INDEX IF NOT EXISTS events_attempt_order ON events(run_id, attempt, event_id);
+CREATE TABLE IF NOT EXISTS private_diagnostics (
+  run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL,
+  check_index INTEGER NOT NULL,
+  diagnostics TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(run_id, attempt, check_index),
+  FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt)
+);
 `
 
 func initializeSchema(ctx context.Context, db *sql.DB) error {
@@ -78,8 +108,22 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 		}
 	} else if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
-	} else if version != schemaVersion {
+	} else if version > schemaVersion || version < 1 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
+	} else if version < schemaVersion {
+		if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL, invocation_id TEXT NOT NULL, kind TEXT NOT NULL, stage_status TEXT NOT NULL,
+  outcome TEXT NOT NULL, check_index INTEGER NOT NULL DEFAULT 0, exit_code INTEGER NOT NULL DEFAULT 0,
+  verdict TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', occurred_at TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', UNIQUE(run_id, invocation_id, kind),
+  FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt), FOREIGN KEY (run_id, invocation_id) REFERENCES stages(run_id, invocation_id));
+CREATE INDEX IF NOT EXISTS events_run_order ON events(run_id, event_id);
+CREATE INDEX IF NOT EXISTS events_attempt_order ON events(run_id, attempt, event_id);
+CREATE TABLE IF NOT EXISTS private_diagnostics (run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE, attempt INTEGER NOT NULL, check_index INTEGER NOT NULL, diagnostics TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(run_id, attempt, check_index), FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt));
+UPDATE schema_version SET version = 2`); err != nil {
+			return fmt.Errorf("upgrade schema: %w", err)
+		}
 	}
 	return nil
 }

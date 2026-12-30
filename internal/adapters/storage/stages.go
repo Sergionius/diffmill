@@ -42,9 +42,14 @@ func (s *SQLiteStore) BeginStage(ctx context.Context, runID engine.RunID, start 
 	if err != nil {
 		return fmt.Errorf("record stage start: %w", err)
 	}
+	startedEvent := Event{RunID: runID, Attempt: start.Attempt, InvocationID: start.InvocationID, Kind: "started", Stage: start.Kind, Status: engine.InvocationStarted, Outcome: engine.OutcomeStarted, OccurredAt: time.Now().UTC()}
+	if err := s.recordEventTx(ctx, tx, startedEvent); err != nil {
+		return fmt.Errorf("record stage event: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit stage start: %w", err)
 	}
+	s.recordEventFile(startedEvent)
 	return nil
 }
 
@@ -61,8 +66,17 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 		return fmt.Errorf("begin stage completion: %w", err)
 	}
 	defer rollback(tx)
+	var attempt int
+	var kind string
+	if err := tx.QueryRowContext(ctx, "SELECT attempt, kind FROM stages WHERE run_id = ? AND invocation_id = ? AND status = ?", string(runID), string(invocationID), string(engine.InvocationStarted)).Scan(&attempt, &kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("stage is missing or already completed")
+		}
+		return fmt.Errorf("load stage: %w", err)
+	}
+	completedAt := time.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE stages SET status = ?, outcome = ?, completed_at = ?
-		WHERE run_id = ? AND invocation_id = ? AND status = ?`, string(result.Status), string(result.Outcome), time.Now().UTC().Format(time.RFC3339Nano),
+		WHERE run_id = ? AND invocation_id = ? AND status = ?`, string(result.Status), string(result.Outcome), completedAt.Format(time.RFC3339Nano),
 		string(runID), string(invocationID), string(engine.InvocationStarted))
 	if err != nil {
 		return fmt.Errorf("complete stage: %w", err)
@@ -74,9 +88,14 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run_id, invocation_id, checkpoint_json) VALUES (?, ?, ?)`, string(runID), string(invocationID), string(data)); err != nil {
 		return fmt.Errorf("record checkpoint: %w", err)
 	}
+	completedEvent := Event{RunID: runID, Attempt: engine.LogicalAttempt(attempt), InvocationID: invocationID, Kind: "completed", Stage: engine.StageKind(kind), Status: result.Status, Outcome: result.Outcome, OccurredAt: completedAt, SnapshotID: result.Checkpoint.CurrentSnapshot.ID}
+	if err := s.recordEventTx(ctx, tx, completedEvent); err != nil {
+		return fmt.Errorf("record completion event: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit stage completion: %w", err)
 	}
+	s.recordEventFile(completedEvent)
 	return nil
 }
 
@@ -103,7 +122,7 @@ func (s *SQLiteStore) History(ctx context.Context, runID engine.RunID) ([]engine
 	if !validRunID(runID) {
 		return nil, fmt.Errorf("invalid run ID")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT attempt, stage_id, invocation_id, kind, fix_number, status, outcome FROM stages WHERE run_id = ? ORDER BY event_order`, string(runID))
+	rows, err := s.db.QueryContext(ctx, `SELECT s.attempt, a.attempt_id, s.stage_id, s.invocation_id, s.kind, s.fix_number, s.status, s.outcome FROM stages s JOIN attempts a ON a.run_id = s.run_id AND a.attempt = s.attempt WHERE s.run_id = ? ORDER BY s.event_order`, string(runID))
 	if err != nil {
 		return nil, fmt.Errorf("read stage history: %w", err)
 	}
@@ -112,13 +131,9 @@ func (s *SQLiteStore) History(ctx context.Context, runID engine.RunID) ([]engine
 	for rows.Next() {
 		var entry engine.StageHistoryEntry
 		var attempt, fix int
-		var stageID, invocationID, kind, status, outcome string
-		if err := rows.Scan(&attempt, &stageID, &invocationID, &kind, &fix, &status, &outcome); err != nil {
+		var attemptID, stageID, invocationID, kind, status, outcome string
+		if err := rows.Scan(&attempt, &attemptID, &stageID, &invocationID, &kind, &fix, &status, &outcome); err != nil {
 			return nil, fmt.Errorf("read stage history row: %w", err)
-		}
-		var attemptID string
-		if err := s.db.QueryRowContext(ctx, "SELECT attempt_id FROM attempts WHERE run_id = ? AND attempt = ?", string(runID), attempt).Scan(&attemptID); err != nil {
-			return nil, fmt.Errorf("read attempt identity: %w", err)
 		}
 		entry = engine.StageHistoryEntry{RunID: runID, AttemptID: engine.AttemptID(attemptID), StageID: engine.StageID(stageID), InvocationID: engine.InvocationID(invocationID), Kind: engine.StageKind(kind), Attempt: engine.LogicalAttempt(attempt), Fix: engine.FixNumber(fix), Status: engine.InvocationStatus(status), Outcome: engine.WorkflowOutcome(outcome)}
 		history = append(history, entry)
