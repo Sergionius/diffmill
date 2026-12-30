@@ -56,6 +56,18 @@ type OutputWorkspace interface {
 // Dependencies are the explicitly assembled workflow dependencies. Checks
 // is the ordered list of configured check commands, fully known before the
 // workflow starts. A Checker is required only when Checks is not empty.
+// RunPersistence is the Engine-consumer port for durable workflow state. A
+// store must record BeginStage before invoking an external executor and must
+// atomically pair a confirmed result with its next checkpoint.
+type RunPersistence interface {
+	CreateRun(context.Context, RunConfig, Baseline) (RunID, error)
+	BeginStage(context.Context, RunID, StageStart) error
+	CompleteStage(context.Context, RunID, InvocationID, StageResult) error
+	LoadCheckpoint(context.Context, RunID) (Checkpoint, error)
+	SaveArtifact(context.Context, RunID, LogicalAttempt, RunArtifact) error
+	History(context.Context, RunID) ([]StageHistoryEntry, error)
+}
+
 type Dependencies struct {
 	Planner   Planner
 	Developer Developer
@@ -63,4 +75,7 @@ type Dependencies struct {
 	Checker   Checker
 	Workspace Workspace
 	Checks    []CheckSpec
+	// Persistence is optional for the in-memory M2 engine and is supplied by
+	// production composition once durable runs are enabled.
+	Persistence RunPersistence
 }

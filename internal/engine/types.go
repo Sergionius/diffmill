@@ -137,12 +137,25 @@ type ReviewRequest struct {
 }
 type ReviewResult struct{ Raw string }
 type Baseline struct {
-	Head, Branch, Index string
+	Head   string `json:"head"`
+	Branch string `json:"branch"`
+	Index  string `json:"index"`
 	// Root is the canonical repository root. An empty value is allowed for
 	// lightweight test Workspaces and preserves the caller-provided directory.
-	Root string
+	Root string `json:"root,omitempty"`
 }
-type Snapshot struct{ ID string }
+type Snapshot struct {
+	ID string `json:"id"`
+}
+
+// AttemptNumbers keeps the durable logical attempt separate from the fix
+// budget number exposed to DeveloperRequest.Attempt. Implement is logical
+// attempt 1 and fix n is logical attempt n+1, while the existing request
+// field remains the fix number for compatibility.
+type AttemptNumbers struct {
+	Logical LogicalAttempt `json:"logical_attempt"`
+	Fix     FixNumber      `json:"fix_number"`
+}
 type RunRequest struct {
 	Task, Workdir string
 	Policy        domain.Policy
