@@ -63,6 +63,12 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	defer cleanup()
 	// Progress warnings, such as the skipped-checks notice, go to stderr
 	// while the run is still executing.
+	if options.Command == "status" {
+		return runStatus(ctx, options, out, deps)
+	}
+	if options.Command == "logs" {
+		return runLogs(ctx, options, out, deps)
+	}
 	if options.Checks != nil {
 		deps.Checks = options.Checks
 	}
@@ -79,6 +85,8 @@ const Help = `Diffmill — local-first software factory for coding agents
 Usage:
   diffmill [--help | --version | doctor]
   diffmill run feature <task> [--planner pi|claude|codex|omp|opencode]
+  diffmill status [run-id]
+  diffmill logs <run-id> [--attempt N]
       [--developer pi|claude|codex|omp|opencode]
       [--reviewer pi|claude|codex|omp|opencode]
       [--check 'command [args...]']...

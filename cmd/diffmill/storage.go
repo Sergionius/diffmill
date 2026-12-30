@@ -41,6 +41,22 @@ func openProductionStorage(ctx context.Context, workdir string) (*productionStor
 	return &productionStorage{layout: layout, lock: lock, store: store}, nil
 }
 
+func openHistoryStorage(ctx context.Context, workdir string) (*productionStorage, error) {
+	root, err := (gitadapter.Workspace{}).Root(ctx, workdir)
+	if err != nil {
+		return nil, err
+	}
+	layout, err := storage.NewLayout(root)
+	if err != nil {
+		return nil, err
+	}
+	store, err := storage.OpenSQLiteReadOnly(ctx, layout)
+	if err != nil {
+		return nil, err
+	}
+	return &productionStorage{layout: layout, store: store}, nil
+}
+
 func (s *productionStorage) close() error {
 	if s == nil {
 		return nil

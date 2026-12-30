@@ -63,37 +63,35 @@ func (s *SQLiteStore) appendEventFile(event Event) error {
 	return file.Sync()
 }
 
-func (s *SQLiteStore) Events(ctx context.Context, runID engine.RunID, attempt *engine.LogicalAttempt) ([]Event, error) {
+func (s *SQLiteStore) Events(ctx context.Context, runID engine.RunID, attempt *engine.LogicalAttempt) ([]engine.HistoryEvent, error) {
 	if !validRunID(runID) {
 		return nil, fmt.Errorf("invalid run ID")
 	}
-	query := `SELECT event_id, attempt, invocation_id, kind, stage_status, outcome, check_index, exit_code, verdict, error_category, occurred_at, snapshot_id, message FROM events WHERE run_id = ?`
+	query := `SELECT e.event_id, e.attempt, e.invocation_id, e.kind, s.kind, e.stage_status, e.outcome, e.check_index, e.exit_code, e.verdict, e.error_category, e.occurred_at, e.snapshot_id, e.message FROM events e JOIN stages s ON s.run_id = e.run_id AND s.invocation_id = e.invocation_id WHERE e.run_id = ?`
 	args := []any{string(runID)}
 	if attempt != nil {
-		query += " AND attempt = ?"
+		query += " AND e.attempt = ?"
 		args = append(args, int(*attempt))
 	}
-	query += " ORDER BY event_id"
+	query += " ORDER BY e.event_id"
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read events: %w", err)
 	}
 	defer rows.Close()
-	var result []Event
+	var result []engine.HistoryEvent
 	for rows.Next() {
 		var e Event
 		var occurred string
 		var stage, status, outcome, invocation string
-		if err := rows.Scan(&e.ID, &e.Attempt, &invocation, &e.Kind, &stage, &outcome, &e.CheckIndex, &e.ExitCode, &e.Verdict, &e.ErrorCategory, &occurred, &e.SnapshotID, &e.Message); err != nil {
+		if err := rows.Scan(&e.ID, &e.Attempt, &invocation, &e.Kind, &stage, &status, &outcome, &e.CheckIndex, &e.ExitCode, &e.Verdict, &e.ErrorCategory, &occurred, &e.SnapshotID, &e.Message); err != nil {
 			return nil, err
 		}
-		e.RunID, e.InvocationID, e.Stage = runID, engine.InvocationID(invocation), engine.StageKind(stage)
-		e.Status, e.Outcome = engine.InvocationStatus(status), engine.WorkflowOutcome(outcome)
-		e.OccurredAt, err = time.Parse(time.RFC3339Nano, occurred)
-		if err != nil {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, occurred)
+		if parseErr != nil {
 			return nil, fmt.Errorf("invalid event time")
 		}
-		result = append(result, e)
+		result = append(result, engine.HistoryEvent{ID: e.ID, RunID: runID, Attempt: e.Attempt, InvocationID: engine.InvocationID(invocation), Kind: e.Kind, Stage: engine.StageKind(stage), Status: engine.InvocationStatus(status), Outcome: engine.WorkflowOutcome(outcome), CheckIndex: e.CheckIndex, ExitCode: e.ExitCode, Verdict: e.Verdict, ErrorCategory: e.ErrorCategory, OccurredAt: parsed.Format(time.RFC3339Nano), SnapshotID: e.SnapshotID, Message: e.Message})
 	}
 	return result, rows.Err()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 
 	"github.com/Sergionius/diffmill/internal/adapters/claude"
@@ -62,6 +63,17 @@ func productionDependencies(_ context.Context, options cli.Options) (cli.Depende
 }
 
 func productionRuntimeDependencies(ctx context.Context, workdir string, options cli.Options) (cli.Dependencies, func() error, error) {
+	if options.Command == "status" || options.Command == "logs" {
+		resources, err := openHistoryStorage(ctx, workdir)
+		if err != nil {
+			// A missing database is an empty history, not a reason to create storage.
+			if os.IsNotExist(err) {
+				return cli.Dependencies{History: cli.EmptyHistory{}}, func() error { return nil }, nil
+			}
+			return cli.Dependencies{}, nil, err
+		}
+		return cli.Dependencies{History: resources.store}, resources.close, nil
+	}
 	paths, err := selectedProviderPaths(options)
 	if err != nil {
 		return cli.Dependencies{}, nil, err

@@ -82,6 +82,20 @@ func TestParseOptionsRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestParseHistoryOptions(t *testing.T) {
+	status, err := ParseOptions([]string{"status"})
+	if err != nil || status.Command != "status" {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	logs, err := ParseOptions([]string{"logs", "abcdef0123456789", "--attempt", "2"})
+	if err != nil || logs.Command != "logs" || logs.Attempt != 2 {
+		t.Fatalf("logs=%+v err=%v", logs, err)
+	}
+	if _, err := ParseOptions([]string{"logs", "abcdef0123456789", "--attempt", "0"}); err == nil {
+		t.Fatal("zero attempt accepted")
+	}
+}
+
 func TestParseOptionsDoesNotExecuteCommandSubstitution(t *testing.T) {
 	opts, err := ParseOptions([]string{"run", "feature", "task", "--check", `printf '$(touch should-not-exist)'`})
 	if err != nil {

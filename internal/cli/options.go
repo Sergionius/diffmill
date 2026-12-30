@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -30,6 +31,9 @@ const (
 
 // Options contains the validated, provider-independent configuration of a run.
 type Options struct {
+	Command   string
+	RunID     engine.RunID
+	Attempt   int
 	Task      string
 	Planner   Provider
 	Developer Provider
@@ -42,6 +46,44 @@ type Options struct {
 // are parsed as command lines without shell interpretation.
 func ParseOptions(args []string) (Options, error) {
 	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude}
+	if len(args) >= 1 && (args[0] == "status" || args[0] == "logs") {
+		opts.Command = args[0]
+		if args[0] == "status" {
+			if len(args) > 2 {
+				return Options{}, fmt.Errorf("status accepts at most one run ID")
+			}
+		} else {
+			if len(args) < 2 {
+				return Options{}, fmt.Errorf("logs requires a run ID")
+			}
+			opts.RunID = engine.RunID(args[1])
+			if !opts.RunID.Valid() {
+				return Options{}, fmt.Errorf("invalid run ID")
+			}
+			for i := 2; i < len(args); i++ {
+				if args[i] != "--attempt" || i+1 >= len(args) {
+					return Options{}, fmt.Errorf("expected --attempt N")
+				}
+				n, err := strconv.Atoi(args[i+1])
+				if err != nil || n < 1 {
+					return Options{}, fmt.Errorf("attempt must be a positive number")
+				}
+				if opts.Attempt != 0 {
+					return Options{}, fmt.Errorf("duplicate --attempt")
+				}
+				opts.Attempt = n
+				i++
+			}
+		}
+		if len(args) == 2 {
+			opts.RunID = engine.RunID(args[1])
+			if !opts.RunID.Valid() {
+				return Options{}, fmt.Errorf("invalid run ID")
+			}
+		}
+		return opts, nil
+	}
+	opts.Command = "run"
 	if len(args) < 3 || args[0] != "run" || args[1] != "feature" || strings.TrimSpace(args[2]) == "" {
 		return Options{}, fmt.Errorf("expected run feature <task>")
 	}

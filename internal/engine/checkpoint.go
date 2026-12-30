@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -211,4 +212,42 @@ type StageHistoryEntry struct {
 	Fix          FixNumber
 	Status       InvocationStatus
 	Outcome      WorkflowOutcome
+}
+
+type RunSummary struct {
+	RunID            RunID
+	State, CreatedAt string
+	Stage            StageKind
+	Attempt          LogicalAttempt
+	Active           bool
+}
+
+type RunDetails struct {
+	RunID         RunID
+	Config        RunConfig
+	Baseline      Baseline
+	History       []StageHistoryEntry
+	Checkpoint    Checkpoint
+	HasCheckpoint bool
+	Active        bool
+	Checks        int
+}
+
+type HistoryEvent struct {
+	ID                                                      int64
+	RunID                                                   RunID
+	Attempt                                                 LogicalAttempt
+	InvocationID                                            InvocationID
+	Kind                                                    string
+	Stage                                                   StageKind
+	Status                                                  InvocationStatus
+	Outcome                                                 WorkflowOutcome
+	CheckIndex, ExitCode                                    int
+	Verdict, ErrorCategory, OccurredAt, SnapshotID, Message string
+}
+
+type HistoryReader interface {
+	ListRuns(context.Context) ([]RunSummary, error)
+	LoadRunDetails(context.Context, RunID) (RunDetails, error)
+	Events(context.Context, RunID, *LogicalAttempt) ([]HistoryEvent, error)
 }
