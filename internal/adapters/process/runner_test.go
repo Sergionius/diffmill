@@ -204,6 +204,7 @@ func TestRunnerWatchdogStopsSilentAgentAndUsesOverallDeadline(t *testing.T) {
 			}
 		}
 	}()
+	runner = NewRunner(TimeoutPolicy{CallTimeout: 250 * time.Millisecond, InactivityTimeout: 150 * time.Millisecond, ActiveToolTimeout: 80 * time.Millisecond, GracePeriod: 10 * time.Millisecond})
 	result = runner.Run(context.Background(), Request{Executable: os.Args[0], Args: []string{"ignore-term"}, Watchdog: true, Activity: events})
 	close(stopEvents)
 	if !errors.Is(result.TechnicalError, ErrCallTimeout) {

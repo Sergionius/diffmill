@@ -10,7 +10,7 @@ import (
 func TestStreamRequiresAcceptedSettledFinal(t *testing.T) {
 	s := newStream("abc", nil)
 	for _, line := range strings.Split(`{"type":"response","id":"abc","command":"prompt","success":true}
-{"type":"message_end","message":{"content":[{"type":"text","text":"final"}]}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final"}]}}
 {"type":"agent_settled"}`, "\n") {
 		if line != "" {
 			if err := s.record([]byte(line)); err != nil {
@@ -34,6 +34,36 @@ func TestStreamRejectsMissingFinalAndTerminalError(t *testing.T) {
 	_ = s.record([]byte(`{"type":"agent_error"}`))
 	if err := s.validate(); err == nil {
 		t.Fatal("expected terminal error")
+	}
+}
+
+func TestStreamRejectsIntermediateTextAndAcceptsRetryFinal(t *testing.T) {
+	s := newStream("abc", nil)
+	for _, line := range []string{
+		`{"type":"response","id":"abc","command":"prompt","success":true}`,
+		`{"type":"message_end","message":{"role":"user","content":"not final"}}`,
+		`{"type":"turn_end","message":{"role":"assistant","content":"also not final"}}`,
+		`{"type":"agent_error"}`,
+		`{"type":"auto_retry_start"}`,
+		`{"type":"auto_retry_end","success":true}`,
+		`{"type":"message_end","message":{"role":"assistant","content":"final"}}`,
+		`{"type":"agent_settled"}`,
+	} {
+		if err := s.record([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.validate(); err != nil || s.final != "final" {
+		t.Fatalf("validate=%v final=%q", err, s.final)
+	}
+}
+
+func TestStreamReportsActivityOverflow(t *testing.T) {
+	activity := make(chan process.ActivityEvent, 1)
+	s := newStream("abc", activity)
+	_ = s.record([]byte(`{"type":"agent_start"}`))
+	if err := s.record([]byte(`{"type":"agent_start"}`)); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("overflow error=%v", err)
 	}
 }
 

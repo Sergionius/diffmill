@@ -15,6 +15,7 @@ type stream struct {
 	settled   bool
 	accepted  bool
 	terminal  error
+	retrying  bool
 	activity  chan<- process.ActivityEvent
 }
 
@@ -43,25 +44,31 @@ func (s *stream) record(line []byte) error {
 		}
 		success, ok := event["success"].(bool)
 		if !ok || !success {
-			return fmt.Errorf("Pi prompt was not accepted")
+			return errors.New("Pi prompt was not accepted")
 		}
 		s.accepted = true
 	case "tool_execution_start":
-		s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: stringField(event, "toolCallId")})
+		return s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: stringField(event, "toolCallId")})
 	case "tool_execution_update":
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "tool_execution_end":
-		s.send(process.ActivityEvent{Kind: process.ActivityToolFinished, ToolID: stringField(event, "toolCallId")})
+		return s.send(process.ActivityEvent{Kind: process.ActivityToolFinished, ToolID: stringField(event, "toolCallId")})
 	case "agent_start", "turn_start", "message_start":
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
-	case "message_end", "turn_end":
-		if text := messageText(event["message"]); text != "" {
-			s.final = text
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	case "message_end":
+		message, _ := event["message"].(map[string]any)
+		if role, _ := message["role"].(string); role == "assistant" {
+			if text := messageText(message); text != "" {
+				s.final = text
+			}
 		}
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	case "turn_end":
+		// turn_end is lifecycle bookkeeping and is never the role result.
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "agent_settled":
 		s.settled = true
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "agent_error", "terminal_error", "fatal_error":
 		s.terminal = errors.New("Pi reported a terminal error")
 	case "error":
@@ -69,27 +76,32 @@ func (s *stream) record(line []byte) error {
 			s.terminal = errors.New("Pi reported a terminal error")
 		}
 	case "auto_retry_start":
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		s.retrying = true
+		s.terminal = nil
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "auto_retry_end":
-		// A failed/exhausted retry sequence is terminal; a successful retry
-		// remains recoverable until a settled final response arrives.
 		if exhausted, _ := event["exhausted"].(bool); exhausted {
 			s.terminal = errors.New("Pi exhausted internal retries")
 		} else if success, ok := event["success"].(bool); ok && !success {
 			s.terminal = errors.New("Pi exhausted internal retries")
+		} else if s.retrying {
+			s.terminal = nil
 		}
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		s.retrying = false
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	}
 	return nil
 }
 
-func (s *stream) send(event process.ActivityEvent) {
+func (s *stream) send(event process.ActivityEvent) error {
 	if s.activity == nil {
-		return
+		return nil
 	}
 	select {
 	case s.activity <- event:
+		return nil
 	default:
+		return errors.New("Pi activity event queue overflow")
 	}
 }
 

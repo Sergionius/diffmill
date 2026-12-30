@@ -32,23 +32,23 @@ func (s *stream) record(line []byte) error {
 	typ, _ := event["type"].(string)
 	switch typ {
 	case "system":
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "assistant":
-		s.recordAssistant(event)
+		return s.recordAssistant(event)
 	case "user":
-		s.recordToolResults(event)
+		return s.recordToolResults(event)
 	case "result":
 		if s.result {
 			return errors.New("Claude final result is ambiguous")
 		}
-		s.recordResult(event)
+		return s.recordResult(event)
 	case "error":
 		// An error envelope is terminal unless the stream explicitly marks it
 		// as recoverable. The final result remains authoritative after recovery.
 		if recoverable, _ := event["recoverable"].(bool); !recoverable {
 			s.terminal = errors.New("Claude reported a terminal error")
 		}
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	default:
 		// Unknown progress envelopes are ignored for forward compatibility;
 		// they cannot become the role result.
@@ -57,7 +57,7 @@ func (s *stream) record(line []byte) error {
 	return nil
 }
 
-func (s *stream) recordAssistant(event map[string]any) {
+func (s *stream) recordAssistant(event map[string]any) error {
 	message, _ := event["message"].(map[string]any)
 	content, _ := message["content"].([]any)
 	for _, raw := range content {
@@ -65,21 +65,26 @@ func (s *stream) recordAssistant(event map[string]any) {
 		typ, _ := item["type"].(string)
 		switch typ {
 		case "text":
-			s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+			if err := s.send(process.ActivityEvent{Kind: process.ActivityProgress}); err != nil {
+				return err
+			}
 		case "tool_use":
 			id, _ := item["id"].(string)
 			if id != "" {
 				s.tools[id] = true
 			}
-			s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: id})
+			if err := s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: id}); err != nil {
+				return err
+			}
 		}
 	}
 	if len(content) == 0 {
-		s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	}
+	return nil
 }
 
-func (s *stream) recordToolResults(event map[string]any) {
+func (s *stream) recordToolResults(event map[string]any) error {
 	message, _ := event["message"].(map[string]any)
 	content, _ := message["content"].([]any)
 	for _, raw := range content {
@@ -91,31 +96,35 @@ func (s *stream) recordToolResults(event map[string]any) {
 		if id != "" && s.tools[id] {
 			delete(s.tools, id)
 		}
-		s.send(process.ActivityEvent{Kind: process.ActivityToolFinished, ToolID: id})
+		if err := s.send(process.ActivityEvent{Kind: process.ActivityToolFinished, ToolID: id}); err != nil {
+			return err
+		}
 	}
-	s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 }
 
-func (s *stream) recordResult(event map[string]any) {
+func (s *stream) recordResult(event map[string]any) error {
 	s.result = true
 	isError, _ := event["is_error"].(bool)
 	subtype, _ := event["subtype"].(string)
 	if isError || (subtype != "" && subtype != "success") {
 		s.terminal = errors.New("Claude returned a terminal error")
-		return
+		return nil
 	}
 	text, _ := event["result"].(string)
 	s.final = text
-	s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 }
 
-func (s *stream) send(event process.ActivityEvent) {
+func (s *stream) send(event process.ActivityEvent) error {
 	if s.activity == nil {
-		return
+		return nil
 	}
 	select {
 	case s.activity <- event:
+		return nil
 	default:
+		return errors.New("Claude activity event queue overflow")
 	}
 }
 

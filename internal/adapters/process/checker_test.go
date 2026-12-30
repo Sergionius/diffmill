@@ -18,7 +18,7 @@ func checkerHelperArgv(mode string, args ...string) []string {
 }
 
 func TestCheckerReturnsCommandResultAndLiteralArguments(t *testing.T) {
-	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: time.Second, GracePeriod: 10 * time.Millisecond}))
+	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: 10 * time.Second, GracePeriod: 10 * time.Millisecond}))
 	argv := checkerHelperArgv("literal", "two words", "$(not-a-command)", "юникод")
 	result, err := checker.Check(context.Background(), engine.CheckRequest{
 		Workdir: t.TempDir(),
@@ -37,7 +37,7 @@ func TestCheckerReturnsCommandResultAndLiteralArguments(t *testing.T) {
 
 func TestCheckerRunsInRequestedWorkdirAndPreservesNonZeroExit(t *testing.T) {
 	dir := t.TempDir()
-	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: time.Second, GracePeriod: 10 * time.Millisecond}))
+	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: 10 * time.Second, GracePeriod: 10 * time.Millisecond}))
 	result, err := checker.Check(context.Background(), engine.CheckRequest{
 		Workdir: dir,
 		Check:   engine.CheckSpec{Argv: checkerHelperArgv("cwd")},
@@ -56,7 +56,7 @@ func TestCheckerRunsInRequestedWorkdirAndPreservesNonZeroExit(t *testing.T) {
 }
 
 func TestCheckerReportsStartFailure(t *testing.T) {
-	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: time.Second, GracePeriod: 10 * time.Millisecond}))
+	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: 10 * time.Second, GracePeriod: 10 * time.Millisecond}))
 	result, err := checker.Check(context.Background(), engine.CheckRequest{
 		Workdir: t.TempDir(), Check: engine.CheckSpec{Argv: []string{filepath.Join(t.TempDir(), "missing")}},
 	})

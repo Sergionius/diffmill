@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
 	"github.com/Sergionius/diffmill/internal/adapters/prompts"
@@ -92,13 +93,16 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	command = append(command, '\n')
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStream(id, activity)
-	done := make(chan struct{})
-	var doneOnce bool
+	type parsedResult struct {
+		text string
+		err  error
+	}
+	parsedDone := make(chan parsedResult, 1)
+	var finishOnce sync.Once
 	finish := func() {
-		if !doneOnce {
-			doneOnce = true
-			close(done)
-		}
+		finishOnce.Do(func() {
+			parsedDone <- parsedResult{text: parsed.final, err: parsed.validate()}
+		})
 	}
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
@@ -118,8 +122,8 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 					return fmt.Errorf("write Pi prompt: %w", err)
 				}
 				select {
-				case <-done:
-					return parsed.validate()
+				case result := <-parsedDone:
+					return result.err
 				case <-runCtx.Done():
 					return runCtx.Err()
 				}
@@ -128,7 +132,6 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 		StdoutRecord: func(line []byte) error {
 			err := parsed.record(line)
 			if err != nil {
-				finish()
 				return err
 			}
 			if parsed.terminal != nil || parsed.settled {
@@ -153,10 +156,19 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	if result.ExitKind != process.ExitNormal || result.ExitCode != 0 {
 		return "", fmt.Errorf("Pi process ended with %s (exit %d)", piExitKind(result.ExitKind), result.ExitCode)
 	}
-	if err := parsed.validate(); err != nil {
-		return "", err
+	select {
+	case parsedResult := <-parsedDone:
+		if parsedResult.err != nil {
+			return "", parsedResult.err
+		}
+		return parsedResult.text, nil
+	default:
+		// Run has joined stdout, so this fallback is no longer concurrent.
+		if err := parsed.validate(); err != nil {
+			return "", err
+		}
+		return parsed.final, nil
 	}
-	return parsed.final, nil
 }
 
 func requestID() (string, error) {

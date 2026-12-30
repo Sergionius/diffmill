@@ -49,7 +49,7 @@ func TestStreamRejectsMissingAndAmbiguousResult(t *testing.T) {
 }
 
 func TestStreamReportsToolsAndRecoveredError(t *testing.T) {
-	activity := make(chan process.ActivityEvent, 4)
+	activity := make(chan process.ActivityEvent, 8)
 	s := newStream(activity)
 	for _, line := range []string{
 		`{"type":"error","recoverable":true}`,
@@ -70,6 +70,15 @@ func TestStreamReportsToolsAndRecoveredError(t *testing.T) {
 	}
 	if len(kinds) < 3 || kinds[0] != process.ActivityProgress || kinds[1] != process.ActivityToolStarted || kinds[2] != process.ActivityToolFinished {
 		t.Fatalf("activity=%v", kinds)
+	}
+}
+
+func TestStreamReportsActivityOverflow(t *testing.T) {
+	activity := make(chan process.ActivityEvent, 1)
+	s := newStream(activity)
+	_ = s.record([]byte(`{"type":"system"}`))
+	if err := s.record([]byte(`{"type":"system"}`)); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("overflow error=%v", err)
 	}
 }
 

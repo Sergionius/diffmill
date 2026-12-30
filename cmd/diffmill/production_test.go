@@ -126,20 +126,20 @@ printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
-printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"plan"}]}}'
-printf '%s\n' '{"type":"agent_settled"}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"plan"}]}}'
 if printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then
   if [ "$FAKE_MODE" = budget ]; then
     n=$(grep -c 'Diffmill Reviewer' "$FAKE_LOG" 2>/dev/null || true)
     if [ "$n" -lt 3 ]; then
-      printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
     else
-      printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}"}]}}'
     fi
   else
-    printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"{\"verdict\":\"approve\",\"findings\":[]}"}]}}'
+    printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"approve\",\"findings\":[]}"}]}}'
   fi
 fi
+printf '%s\n' '{"type":"agent_settled"}'
 `
 	claude := `#!/bin/sh
 prompt=$(cat)

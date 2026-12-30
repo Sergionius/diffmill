@@ -20,7 +20,7 @@ IFS= read -r request
 id=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 printf '%s\n' '{"type":"agent_start"}'
-printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"result"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"result"}]}}'
 printf '%s\n' '{"type":"agent_settled"}'
 IFS= read -r ignored || :
 `
@@ -59,7 +59,7 @@ func TestAdapterRejectsProtocolWithoutSettled(t *testing.T) {
 IFS= read -r request
 id=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
-printf '%s\n' '{"type":"message_end","message":{"content":[{"type":"text","text":"result"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"result"}]}}'
 `
 	if err := os.WriteFile(script, []byte(contents), 0o700); err != nil {
 		t.Fatal(err)
