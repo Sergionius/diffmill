@@ -30,9 +30,9 @@ func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, ba
 	}
 	defer rollback(tx)
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs
-		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), config.Task, config.Planner, config.Developer,
-		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, string(data))
+		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json, check_count)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), config.Task, config.Planner, config.Developer,
+		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, string(data), config.CheckCount)
 	if err != nil {
 		return "", fmt.Errorf("insert run: %w", err)
 	}
@@ -49,8 +49,12 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 	var config engine.RunConfig
 	var baseline engine.Baseline
 	var baselineJSON string
-	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json FROM runs WHERE run_id = ?`, string(id))
-	if err := row.Scan(&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &baselineJSON); err != nil {
+	countExpr := "COALESCE(check_count,-1)"
+	if s.legacyCounts {
+		countExpr = "-1"
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json, `+countExpr+` FROM runs WHERE run_id = ?`, string(id))
+	if err := row.Scan(&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &baselineJSON, &config.CheckCount); err != nil {
 		if err == sql.ErrNoRows {
 			return engine.RunConfig{}, engine.Baseline{}, ErrNotFound
 		}
@@ -67,7 +71,7 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 
 func (s *SQLiteStore) ListRuns(ctx context.Context) ([]engine.RunSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.run_id, r.created_at,
-		COALESCE((SELECT CASE WHEN s.status = 'started' THEN 'running' ELSE s.outcome END FROM stages s WHERE s.run_id = r.run_id ORDER BY s.event_order DESC LIMIT 1), 'created'),
+		COALESCE((SELECT CASE WHEN s.status = 'started' THEN 'running' WHEN s.status='final' THEN (SELECT json_extract(checkpoint_json,'$.final_state') FROM checkpoints c WHERE c.run_id=s.run_id AND c.invocation_id=s.invocation_id) ELSE s.outcome END FROM stages s WHERE s.run_id = r.run_id ORDER BY s.event_order DESC LIMIT 1), 'created'),
 		COALESCE((SELECT s.kind FROM stages s WHERE s.run_id = r.run_id ORDER BY s.event_order DESC LIMIT 1), ''),
 		COALESCE((SELECT s.attempt FROM stages s WHERE s.run_id = r.run_id ORDER BY s.event_order DESC LIMIT 1), 0)
 		FROM runs r ORDER BY r.created_at DESC, r.rowid DESC LIMIT 20`)
@@ -76,7 +80,7 @@ func (s *SQLiteStore) ListRuns(ctx context.Context) ([]engine.RunSummary, error)
 	}
 	defer rows.Close()
 	var result []engine.RunSummary
-	locked, lockErr := IsWorkspaceLocked(s.layout.WorkspaceLock)
+	owner, lockErr := activeRun(s.layout.WorkspaceLock)
 	if lockErr != nil {
 		return nil, fmt.Errorf("inspect workspace activity: %w", lockErr)
 	}
@@ -86,7 +90,7 @@ func (s *SQLiteStore) ListRuns(ctx context.Context) ([]engine.RunSummary, error)
 		if err := rows.Scan(&id, &created, &state, &stage, &attempt); err != nil {
 			return nil, err
 		}
-		active := locked && state == "running"
+		active := owner == engine.RunID(id) && state == "running"
 		if state == "running" && !active {
 			state = "interrupted"
 		}
@@ -106,21 +110,18 @@ func (s *SQLiteStore) LoadRunDetails(ctx context.Context, id engine.RunID) (engi
 	}
 	checkpoint, err := s.LoadCheckpoint(ctx, id)
 	hasCheckpoint := err == nil
-	if err != nil && err != ErrNotFound {
+	if err != nil && err != engine.ErrCheckpointNotFound {
 		return engine.RunDetails{}, err
 	}
-	locked, err := IsWorkspaceLocked(s.layout.WorkspaceLock)
+	owner, err := activeRun(s.layout.WorkspaceLock)
 	if err != nil {
 		return engine.RunDetails{}, err
 	}
 	active := false
 	if len(history) > 0 {
-		active = locked && history[len(history)-1].Status == engine.InvocationStarted
+		active = owner == id && history[len(history)-1].Status == engine.InvocationStarted
 	}
-	var checks int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM stages WHERE run_id = ? AND kind = ?`, string(id), string(engine.StageCheck)).Scan(&checks); err != nil {
-		return engine.RunDetails{}, err
-	}
+	checks := config.CheckCount
 	return engine.RunDetails{RunID: id, Config: config, Baseline: baseline, History: history, Checkpoint: checkpoint, HasCheckpoint: hasCheckpoint, Active: active, Checks: checks}, nil
 }
 

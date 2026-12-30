@@ -33,6 +33,11 @@ func openProductionStorage(ctx context.Context, workdir string) (*productionStor
 		_ = lock.Release()
 		return nil, err
 	}
+	if err := store.UseWorkspaceLock(lock); err != nil {
+		_ = store.Close()
+		_ = lock.Release()
+		return nil, err
+	}
 	if err := store.CleanupExpired(ctx, time.Now()); err != nil {
 		_ = store.Close()
 		_ = lock.Release()

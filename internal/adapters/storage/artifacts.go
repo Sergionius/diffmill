@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -29,7 +30,36 @@ func (s *SQLiteStore) SavePlan(ctx context.Context, runID engine.RunID, plan eng
 	if err := ensureArtifactDirectory(dir); err != nil {
 		return err
 	}
-	return writeImmutable(filepath.Join(dir, "plan.json"), data)
+	path := filepath.Join(dir, "plan.json")
+	// A crash between publishing the file and confirming the plan can leave
+	// an orphan. Never replace a plan referenced by a checkpoint.
+	if _, err := os.Lstat(path); err == nil {
+		if _, err := s.LoadCheckpoint(ctx, runID); err != engine.ErrCheckpointNotFound {
+			return fmt.Errorf("plan already confirmed")
+		}
+		if _, err := readPrivate(path); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return writeImmutable(path, data)
+}
+
+func (s *SQLiteStore) VerifyPlan(ctx context.Context, id engine.RunID, plan engine.PlanArtifact) error {
+	if !validRunID(id) {
+		return fmt.Errorf("invalid run ID")
+	}
+	expected, err := json.Marshal(plan)
+	if err != nil {
+		return err
+	}
+	actual, err := readPrivate(filepath.Join(s.layout.Runs, string(id), "plan.json"))
+	if err != nil || !bytes.Equal(expected, actual) {
+		return fmt.Errorf("invalid plan artifact")
+	}
+	return ctx.Err()
 }
 
 // SaveAttempt writes snapshot metadata and its complete patch as separate
@@ -153,31 +183,34 @@ func (s *SQLiteStore) requireRun(ctx context.Context, runID engine.RunID) error 
 }
 
 func ensureArtifactDirectory(path string) error {
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return fmt.Errorf("create artifact directory: %w", err)
-	}
-	for current := path; current != "." && current != string(filepath.Separator); current = filepath.Dir(current) {
-		info, err := os.Lstat(current)
-		if err != nil {
+	return checkArtifactDirectory(path, true)
+}
+
+func checkArtifactDirectory(path string, create bool) error {
+	if filepath.Base(path) != RunsDirName {
+		parent := filepath.Dir(path)
+		if parent == path {
+			return fmt.Errorf("missing runs directory")
+		}
+		if err := checkArtifactDirectory(parent, create); err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 || !ownedByCurrentUser(info) {
-			return fmt.Errorf("unsafe artifact directory %s", current)
+	}
+	if create {
+		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
+			return err
 		}
-		if filepath.Base(current) == RunsDirName {
-			break
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			break
-		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !ownedByCurrentUser(info) {
+		return fmt.Errorf("unsafe artifact directory")
 	}
 	return nil
 }
 
 func writeImmutable(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create artifact directory: %w", err)
+	if err := checkArtifactDirectory(filepath.Dir(path), false); err != nil {
+		return err
 	}
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
@@ -187,7 +220,7 @@ func writeImmutable(path string, data []byte) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	tmp, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".artifact-*")
 	if err != nil {
 		return fmt.Errorf("create temporary artifact: %w", err)
 	}
@@ -211,6 +244,9 @@ func writeImmutable(path string, data []byte) error {
 }
 
 func readPrivate(path string) ([]byte, error) {
+	if err := checkArtifactDirectory(filepath.Dir(path), false); err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err

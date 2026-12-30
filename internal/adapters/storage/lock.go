@@ -3,9 +3,12 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 var ErrWorkspaceLocked = errors.New("Diffmill workspace is already locked")
@@ -53,7 +56,43 @@ func AcquireWorkspaceLock(path string) (*WorkspaceLock, error) {
 		_ = file.Close()
 		return nil, err
 	}
+	// A previous process may have crashed. Never attribute this lock to its run.
+	if err := file.Truncate(0); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 	return &WorkspaceLock{file: file, path: path}, nil
+}
+
+// UseWorkspaceLock ties production stage starts to the held descriptor. The
+// identifier is advisory and is ignored whenever the lock is not held.
+func (s *SQLiteStore) UseWorkspaceLock(l *WorkspaceLock) error {
+	if l == nil || l.file == nil || l.path != s.layout.WorkspaceLock {
+		return fmt.Errorf("invalid workspace lock")
+	}
+	s.lock = l
+	return nil
+}
+
+func activeRun(path string) (engine.RunID, error) {
+	held, err := IsWorkspaceLocked(path)
+	if err != nil || !held {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 129))
+	if err != nil {
+		return "", err
+	}
+	id := engine.RunID(data)
+	if !validRunID(id) {
+		return "", nil
+	}
+	return id, nil
 }
 
 func (l *WorkspaceLock) Release() error {

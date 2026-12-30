@@ -15,6 +15,7 @@ import (
 // call site still decides when a stage starts and when its result is safe to
 // confirm.
 type persistenceState struct {
+	state *runState
 	store RunPersistence
 	runID RunID
 }
@@ -23,7 +24,7 @@ func (s *runState) persistent() *persistenceState {
 	if s.deps.Persistence == nil || !s.runID.Valid() {
 		return nil
 	}
-	return &persistenceState{store: s.deps.Persistence, runID: s.runID}
+	return &persistenceState{state: s, store: s.deps.Persistence, runID: s.runID}
 }
 
 func (p *persistenceState) begin(ctx context.Context, kind StageKind, attempt LogicalAttempt, fix FixNumber) (InvocationID, error) {
@@ -35,12 +36,18 @@ func (p *persistenceState) begin(ctx context.Context, kind StageKind, attempt Lo
 	if err := p.store.BeginStage(ctx, p.runID, start); err != nil {
 		return "", err
 	}
+	p.state.lastInvocation = invocation
+	p.state.pendingInvocation = true
 	return invocation, nil
 }
 
 func (p *persistenceState) complete(ctx context.Context, invocation InvocationID, status InvocationStatus, outcome WorkflowOutcome, checkpoint Checkpoint) error {
 	checkpoint.ContractVersion = ContractVersion
-	return p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: status, Outcome: outcome, Checkpoint: checkpoint})
+	err := p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: status, Outcome: outcome, Checkpoint: checkpoint})
+	if err == nil {
+		p.state.pendingInvocation = false
+	}
+	return err
 }
 
 func persistenceID(prefix string) (InvocationID, error) {
@@ -55,7 +62,7 @@ func (s *runState) checkpoint(next NextAction, outcome WorkflowOutcome) Checkpoi
 	return Checkpoint{
 		Baseline: s.baseline, Plan: s.plan,
 		PlannedOutput:    append([]PlannedOutput(nil), s.outputs...),
-		PreviousSnapshot: s.expected, CurrentSnapshot: s.expected,
+		PreviousSnapshot: s.previous, CurrentSnapshot: s.expected, ArtifactVersion: s.artifactVersion,
 		Attempt: LogicalAttempt(s.fixes + 1), FixesUsed: FixNumber(s.fixes),
 		ConfirmedChecks: append([]PersistedCheckResult(nil), s.confirmedChecks...),
 		NextAction:      next, Outcome: outcome, ContractVersion: ContractVersion,
@@ -77,6 +84,7 @@ func (s *runState) ensurePersistentRun(ctx context.Context) error {
 		}
 		config = RunConfig{Task: s.req.Task, Planner: "planner", Developer: "developer", Reviewer: "reviewer", MaxFixes: s.req.Policy.Budget(), ContractVersion: ContractVersion, ChecksFingerprint: fingerprint}
 	}
+	config.CheckCount = len(s.deps.Checks)
 	id, err := s.deps.Persistence.CreateRun(ctx, config, s.baseline)
 	if err != nil {
 		return err
@@ -86,6 +94,39 @@ func (s *runState) ensurePersistentRun(ctx context.Context) error {
 		s.req.OnRunCreated(id)
 	}
 	return nil
+}
+
+// Finish only after the final workspace gate. A crash before this write leaves
+// the confirmed verdict available for revalidation, not another reviewer call.
+func (s *runState) finish(ctx context.Context, result Result) Result {
+	p := s.persistent()
+	if p == nil {
+		return result
+	}
+	if result.State != domain.Accepted && result.State != domain.Unverified && result.State != domain.Rejected {
+		if s.pendingInvocation {
+			// Preserve the last confirmed checkpoint. Only close this call's invocation.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			status, outcome := InvocationTechnicalError, OutcomeTechnicalError
+			if result.State == domain.Interrupted || ctx.Err() != nil {
+				status, outcome = InvocationInterrupted, OutcomeInterrupted
+			}
+			if err := p.complete(cleanup, s.lastInvocation, status, outcome, Checkpoint{}); err != nil {
+				return persistenceFailure(ctx, err)
+			}
+		}
+		return result
+	}
+	cp := s.checkpoint(ActionNone, OutcomeFinal)
+	cp.FinalState = result.State
+	if result.Review != nil {
+		cp.Verdict = result.Review.Verdict
+	}
+	if err := p.complete(ctx, s.lastInvocation, InvocationFinal, OutcomeFinal, cp); err != nil {
+		return persistenceFailure(ctx, err)
+	}
+	return result
 }
 
 func persistenceFailure(ctx context.Context, err error) Result {

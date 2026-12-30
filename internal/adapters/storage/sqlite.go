@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,8 +21,10 @@ var ErrNotFound = errors.New("storage record not found")
 // SQLiteStore is the durable Engine persistence adapter. Individual methods
 // use short transactions; no transaction spans an external executor call.
 type SQLiteStore struct {
-	db     *sql.DB
-	layout Layout
+	db           *sql.DB
+	layout       Layout
+	lock         *WorkspaceLock
+	legacyCounts bool
 }
 
 func NewRunID() (engine.RunID, error) {
@@ -84,7 +87,7 @@ func OpenSQLiteReadOnly(ctx context.Context, layout Layout) (*SQLiteStore, error
 }
 
 func sqliteDSN(path string, readOnly bool) string {
-	path = filepath.ToSlash(path)
+	path = (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
 	if readOnly {
 		return "file:" + path + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	}
@@ -114,7 +117,8 @@ func (s *SQLiteStore) check(ctx context.Context, readOnly bool) error {
 	if err := s.db.QueryRowContext(ctx, "SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		return fmt.Errorf("validate SQLite schema: %w", err)
 	}
-	if version != schemaVersion {
+	s.legacyCounts = readOnly && version == 2
+	if version != schemaVersion && !s.legacyCounts {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	}
 	var integrity string
@@ -152,7 +156,10 @@ func validateDBLayout(layout Layout) error {
 	if layout.StateDB == "" || layout.Dir == "" || filepath.Dir(layout.StateDB) != layout.Dir {
 		return fmt.Errorf("invalid SQLite layout")
 	}
-	return validateDirectory(layout.Dir, 0o700, true)
+	if err := validateDirectory(layout.Dir, 0o700, true); err != nil {
+		return err
+	}
+	return validateSQLiteSidecars(layout.StateDB)
 }
 
 func (s *SQLiteStore) Close() error {
@@ -163,7 +170,7 @@ func (s *SQLiteStore) Close() error {
 }
 
 func validateSQLiteSidecars(path string) error {
-	for _, suffix := range []string{"-wal", "-shm"} {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		candidate := path + suffix
 		info, err := os.Lstat(candidate)
 		if os.IsNotExist(err) {

@@ -23,7 +23,9 @@ type runState struct {
 	plan                string
 	outputs             []PlannedOutput
 	fixes               int
-	expected            Snapshot
+	previous, expected  Snapshot
+	lastInvocation      InvocationID
+	artifactVersion     int
 	paths               []string
 	history             []StageRecord
 	runID               RunID
@@ -34,15 +36,16 @@ type runState struct {
 	partialVersion      int
 	resumed             bool
 	confirmedChecks     []PersistedCheckResult
-	publishAttempt      bool
+	pendingInvocation   bool
 }
 
 func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	state := &runState{req: req, deps: deps, history: make([]StageRecord, 0), publishAttempt: true}
+	state := &runState{req: req, deps: deps, history: make([]StageRecord, 0)}
 	defer func() {
+		result = state.finish(ctx, result)
 		result.RunID = state.runID
 		result.History = state.history
 		result.ChangedPaths = state.paths
@@ -81,24 +84,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		review := domain.Review{Verdict: state.loadedCheckpoint.Verdict}
 		return state.finalizeResult(ctx, state.expected, comparison, state.checkResultsFromCheckpoint(), review)
 	}
-	if state.loadedCheckpoint != nil && (state.loadedCheckpoint.NextAction == ActionCheck || state.loadedCheckpoint.NextAction == ActionReview) && len(state.history) == 0 {
-		// The durable checkpoint is the source of truth on resume; rebuild only
-		// the local stage boundary needed by the continuation path.
-		state.history = append(state.history, StageRecord{Stage: string(StageImplement), Attempt: int(state.loadedCheckpoint.Attempt), Snapshot: state.expected.ID})
-	}
 	if state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionFix {
 		comparison, fail, done := state.resumeComparison(ctx)
 		if done {
 			return fail
 		}
-		reason := &FixContext{}
-		if state.loadedCheckpoint.FixContext != nil && state.loadedCheckpoint.FixContext.Check != nil {
-			failure := state.loadedCheckpoint.FixContext.Check
-			reason.Check = &CheckFailure{Argv: append([]string(nil), state.deps.Checks[failure.CheckIndex].Argv...), ExitCode: failure.ExitCode, Diagnostics: failure.Diagnostics}
-		} else if state.loadedCheckpoint.FixContext != nil {
-			reason.Findings = append([]string(nil), state.loadedCheckpoint.FixContext.Findings...)
+		if !state.req.Policy.CanFix(state.fixes) {
+			return Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix limit reached"}
 		}
-		if result, done := state.fixAttempt(ctx, comparison, state.expected, reason); done {
+		if result, done := state.fixAttempt(ctx, comparison, state.expected, state.restoredFix()); done {
 			return result
 		}
 	}
@@ -106,14 +100,23 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if result, done := contextResult(ctx); done {
 			return result
 		}
-		comparison, fail, done := state.captureAttempt(ctx)
+		var comparison Comparison
+		var fail Result
+		var done bool
+		if state.loadedCheckpoint != nil && (state.loadedCheckpoint.NextAction == ActionCheck || state.loadedCheckpoint.NextAction == ActionReview) {
+			comparison, fail, done = state.resumeComparison(ctx)
+		} else {
+			comparison, fail, done = state.captureAttempt(ctx)
+		}
 		if done {
 			return fail
 		}
 		expected := state.expected
 		var passed []CheckResult
 		var failure *CheckResult
-		if state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionReview {
+		resumeReview := state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionReview
+		state.loadedCheckpoint = nil
+		if resumeReview {
 			passed = state.checkResultsFromCheckpoint()
 		} else {
 			passed, failure, fail, done = state.executeChecks(ctx, expected)
@@ -139,7 +142,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if len(state.deps.Checks) == 0 {
 			reviewChecks = []CheckResult{{Skipped: true}}
 			state.history = append(state.history, StageRecord{Stage: "check", Attempt: state.fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
-			if p := state.persistent(); p != nil {
+			if p := state.persistent(); p != nil && !resumeReview {
 				invocation, err := p.begin(ctx, StageCheck, LogicalAttempt(state.fixes+1), FixNumber(state.fixes))
 				if err != nil {
 					return persistenceFailure(ctx, err)
@@ -187,7 +190,10 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
-	if s.req.RunID.Valid() && s.deps.Persistence != nil {
+	if s.req.RunID.Valid() {
+		if s.deps.Persistence == nil {
+			return Result{State: domain.Failed, Reason: "persistence unavailable"}, true
+		}
 		s.runID = s.req.RunID
 		if rp, ok := s.deps.Persistence.(ResumePersistence); ok {
 			config, baseline, err := rp.LoadRun(ctx, s.req.RunID)
@@ -201,6 +207,15 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			if err != nil || fingerprint != config.ChecksFingerprint {
 				return Result{State: domain.Failed, Reason: "resume checks mismatch"}, true
 			}
+			if roots, ok := s.deps.Workspace.(interface {
+				Root(context.Context, string) (string, error)
+			}); ok {
+				root, err := roots.Root(ctx, s.req.Workdir)
+				if err != nil || root != baseline.Root {
+					return Result{State: domain.Failed, Reason: "workspace changed unexpectedly"}, true
+				}
+				s.req.Workdir = root
+			}
 			s.baseline = baseline
 		}
 		checkpoint, err := s.deps.Persistence.LoadCheckpoint(ctx, s.req.RunID)
@@ -208,25 +223,33 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			return persistenceFailure(ctx, err), true
 		}
 		s.resumed = true
-		s.publishAttempt = false
 		if err == nil {
 			if checkpoint.Terminal() {
 				return Result{State: domain.Failed, Reason: "run is already complete"}, true
 			}
-			if checkpoint.ContractVersion != ContractVersion || checkpoint.Baseline.Head != s.baseline.Head || checkpoint.FixesUsed > FixNumber(s.req.Policy.Budget()) {
+			if !s.validCheckpoint(checkpoint) {
 				return Result{State: domain.Failed, Reason: "invalid resume checkpoint"}, true
 			}
 			s.plan, s.outputs = checkpoint.Plan, append([]PlannedOutput(nil), checkpoint.PlannedOutput...)
 			s.fixes, s.expected = int(checkpoint.FixesUsed), checkpoint.CurrentSnapshot
 			s.confirmedChecks = append([]PersistedCheckResult(nil), checkpoint.ConfirmedChecks...)
 			s.loadedCheckpoint = &checkpoint
+			s.previous, s.artifactVersion = checkpoint.PreviousSnapshot, checkpoint.ArtifactVersion
 		}
 		if s.baseline.Head == "" {
 			return Result{State: domain.Failed, Reason: "missing resume baseline"}, true
 		}
-		if history, historyErr := s.deps.Persistence.History(ctx, s.req.RunID); historyErr == nil && len(history) > 0 {
+		history, historyErr := s.deps.Persistence.History(ctx, s.req.RunID)
+		if historyErr != nil {
+			return persistenceFailure(ctx, historyErr), true
+		}
+		if !s.validHistory(history) {
+			return Result{State: domain.Failed, Reason: "invalid resume history"}, true
+		}
+		if len(history) > 0 {
 			last := history[len(history)-1]
-			if last.Status == InvocationStarted && (last.Kind == StageImplement || last.Kind == StageFix) {
+			s.lastInvocation = last.InvocationID
+			if last.UnfinishedWrite() {
 				if !s.req.ContinuePartial {
 					if s.req.Warnings != nil {
 						fmt.Fprintf(s.req.Warnings, "warning: run %s may contain partial work from %s attempt %d; no changes were made by Developer\n", s.req.RunID, last.Kind, last.Attempt)
@@ -235,9 +258,11 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 					return Result{State: domain.Failed, Reason: fmt.Sprintf("partial %s attempt %d requires --continue-partial", last.Kind, last.Attempt)}, true
 				}
 				s.partial = &last
+				// Reserve separate slots for the partial and completed trees of each retry.
+				s.partialVersion = -1
 				for _, entry := range history {
 					if entry.Kind == last.Kind && entry.Attempt == last.Attempt {
-						s.partialVersion++
+						s.partialVersion += 2
 					}
 				}
 			}
@@ -248,21 +273,8 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 		if s.req.ContinuePartial && s.partial == nil {
 			return Result{State: domain.Failed, Reason: "--continue-partial requires an unfinished implement or fix stage"}, true
 		}
-		if s.loadedCheckpoint != nil && s.expected.ID != "" && s.partial == nil {
-			actual, snapshotErr := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
-			if snapshotErr != nil && s.deps.Persistence != nil {
-				if artifacts, ok := s.deps.Persistence.(ResumeArtifactStore); ok {
-					artifact, artifactErr := artifacts.LoadAttempt(ctx, s.req.RunID, s.loadedCheckpoint.Attempt)
-					if artifactErr == nil {
-						if recovery, recoveryOK := s.deps.Workspace.(SnapshotRecovery); recoveryOK {
-							actual, snapshotErr = recovery.RestoreSnapshot(ctx, s.req.Workdir, s.baseline, s.expected, artifact.Patch)
-						}
-					}
-				}
-			}
-			if snapshotErr != nil || actual.ID != s.expected.ID {
-				return Result{State: domain.Failed, Reason: "workspace changed unexpectedly"}, true
-			}
+		if err := s.verifyRecovery(ctx); err != nil {
+			return terminalError(ctx, err, "invalid recovery artifacts or workspace changed unexpectedly"), true
 		}
 		return Result{}, false
 	}
@@ -358,7 +370,11 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 	}
 	s.plan, s.outputs = planText, outputs
 	if p := s.persistent(); p != nil && planInvocation.Valid() {
-		if err := p.store.SaveArtifact(ctx, p.runID, 1, RunArtifact{Name: "plan", Content: []byte(planText), Private: true}); err != nil {
+		if durable, ok := p.store.(DurableSnapshotStore); ok {
+			if err := durable.SavePlan(ctx, p.runID, PlanArtifact{Plan: planText, Outputs: outputs}); err != nil {
+				return persistenceFailure(ctx, err), true
+			}
+		} else if err := p.store.SaveArtifact(ctx, p.runID, 1, RunArtifact{Name: "plan", Content: []byte(planText), Private: true}); err != nil {
 			return persistenceFailure(ctx, err), true
 		}
 		if err := p.complete(ctx, planInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionImplement, OutcomeConfirmed)); err != nil {
@@ -418,10 +434,16 @@ func (s *runState) continuePartial(ctx context.Context) (Result, bool) {
 			return terminalError(ctx, ErrLocalOutput, "invalid plan outputs"), true
 		}
 	}
-	s.expected, s.paths = partial, append([]string(nil), comparison.ChangedPaths...)
+	s.paths = append([]string(nil), comparison.ChangedPaths...)
 	s.fixes = int(s.partial.Fix)
 	s.history = append(s.history, StageRecord{Stage: string(s.partial.Kind), Attempt: int(s.partial.Attempt), Snapshot: partial.ID})
 	p := s.persistent()
+	// Reserve this invocation's version numbers before publishing any files.
+	kind := s.partial.Kind
+	invocation, err := p.begin(ctx, kind, s.partial.Attempt, s.partial.Fix)
+	if err != nil {
+		return persistenceFailure(ctx, err), true
+	}
 	if durable, ok := p.store.(DurableSnapshotStore); ok {
 		previous := Snapshot{}
 		if s.loadedCheckpoint != nil {
@@ -435,25 +457,9 @@ func (s *runState) continuePartial(ctx context.Context) (Result, bool) {
 	if err := stableStage(ctx, s.req.Workdir, s.baseline, partial, s.deps.Workspace); err != nil {
 		return terminalError(ctx, err, "workspace changed unexpectedly"), true
 	}
-	kind := s.partial.Kind
-	fixContext := (*FixContext)(nil)
+	var fixContext *FixContext
 	if kind == StageFix {
-		if s.loadedCheckpoint == nil || s.loadedCheckpoint.FixContext == nil {
-			return Result{State: domain.Failed, Reason: "partial fix context is missing"}, true
-		}
-		fixContext = &FixContext{}
-		if failure := s.loadedCheckpoint.FixContext.Check; failure != nil {
-			if failure.CheckIndex < 0 || failure.CheckIndex >= len(s.deps.Checks) {
-				return Result{State: domain.Failed, Reason: "partial fix check context is invalid"}, true
-			}
-			fixContext.Check = &CheckFailure{Argv: append([]string(nil), s.deps.Checks[failure.CheckIndex].Argv...), ExitCode: failure.ExitCode, Diagnostics: failure.Diagnostics}
-		} else {
-			fixContext.Findings = append([]string(nil), s.loadedCheckpoint.FixContext.Findings...)
-		}
-	}
-	invocation, err := p.begin(ctx, kind, s.partial.Attempt, s.partial.Fix)
-	if err != nil {
-		return persistenceFailure(ctx, err), true
+		fixContext = s.restoredFix()
 	}
 	if kind == StageImplement {
 		s.implementInvocation = invocation
@@ -470,6 +476,9 @@ func (s *runState) continuePartial(ctx context.Context) (Result, bool) {
 		return result, true
 	}
 	s.partial = nil
+	s.loadedCheckpoint = nil
+	s.confirmedChecks = nil
+	s.artifactVersion = s.partialVersion + 1
 	return Result{}, false
 }
 
@@ -508,17 +517,17 @@ func (s *runState) captureAttempt(ctx context.Context) (Comparison, Result, bool
 	if s.fixes > 0 && expected.ID == s.expected.ID {
 		return Comparison{}, Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix made no changes"}, true
 	}
-	if p := s.persistent(); p != nil && s.publishAttempt {
+	if p := s.persistent(); p != nil {
 		if durable, ok := p.store.(DurableSnapshotStore); ok {
-			if err := durable.SaveAttempt(ctx, p.runID, LogicalAttempt(s.fixes+1), AttemptArtifact{Snapshot: expected, Baseline: s.baseline, Previous: s.expected, ChangedPaths: append([]string(nil), comparison.ChangedPaths...), Patch: []byte(comparison.Diff)}); err != nil {
+			if err := durable.SaveAttemptVersion(ctx, p.runID, LogicalAttempt(s.fixes+1), s.artifactVersion, AttemptArtifact{Snapshot: expected, Baseline: s.baseline, Previous: s.expected, ChangedPaths: append([]string(nil), comparison.ChangedPaths...), Patch: []byte(comparison.Diff)}); err != nil {
 				stage.Failed = true
 				return Comparison{}, persistenceFailure(ctx, err), true
 			}
-		}
-		if err := p.store.SaveArtifact(ctx, p.runID, LogicalAttempt(s.fixes+1), RunArtifact{Name: fmt.Sprintf("snapshot-%s", expected.ID), Content: []byte(comparison.Diff), Private: true}); err != nil {
+		} else if err := p.store.SaveArtifact(ctx, p.runID, LogicalAttempt(s.fixes+1), RunArtifact{Name: fmt.Sprintf("snapshot-%s", expected.ID), Content: []byte(comparison.Diff), Private: true}); err != nil {
 			stage.Failed = true
 			return Comparison{}, persistenceFailure(ctx, err), true
 		}
+		s.previous, s.expected = s.expected, expected
 		if s.implementInvocation.Valid() {
 			if err := p.complete(ctx, s.implementInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
 				stage.Failed = true
@@ -597,6 +606,9 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 		}
 		if p := s.persistent(); p != nil && checkInvocation.Valid() {
 			next := ActionCheck
+			if index+1 == len(s.deps.Checks) {
+				next = ActionReview
+			}
 			if check.ExitCode != 0 {
 				next = ActionFix
 			}
@@ -732,7 +744,8 @@ func (s *runState) fixAttempt(ctx context.Context, comparison Comparison, expect
 	}
 	s.paths = nil // The next write may invalidate the previous comparison.
 	s.confirmedChecks = nil
-	s.publishAttempt = true
+	s.artifactVersion = 0
+	s.loadedCheckpoint = nil
 	s.fixes++
 	if p := s.persistent(); p != nil {
 		var err error
@@ -941,6 +954,9 @@ func validatePlannedOutputs(outputs []PlannedOutput, root string) ([]PlannedOutp
 	validated := make([]PlannedOutput, 0, len(outputs))
 	for _, output := range outputs {
 		path := output.Path
+		if component, _, _ := strings.Cut(path, "/"); strings.EqualFold(component, ".diffmill") {
+			return nil, errors.New("reserved storage path")
+		}
 		if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) || path == ".git" || strings.HasPrefix(path, ".git/") || filepath.IsAbs(path) || filepath.Clean(path) != path || path == "." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || path == ".." {
 			return nil, errors.New("plan outputs are invalid")
 		}

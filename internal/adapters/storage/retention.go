@@ -19,7 +19,11 @@ func (s *SQLiteStore) PurgeFinished(ctx context.Context, now time.Time, retentio
 		retention = DefaultRetention
 	}
 	cutoff := now.UTC().Add(-retention).Format("2006-01-02 15:04:05")
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id FROM runs WHERE created_at < ? AND run_id NOT IN (SELECT DISTINCT run_id FROM stages WHERE status = 'started') AND run_id IN (SELECT run_id FROM checkpoints WHERE checkpoint_json LIKE '%"next_action":"none"%' OR checkpoint_json LIKE '%"outcome":"final"%')`, cutoff)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.run_id FROM stages s JOIN checkpoints c ON c.run_id=s.run_id AND c.invocation_id=s.invocation_id
+        WHERE s.status='final' AND s.outcome='final' AND datetime(s.completed_at) < ?
+        AND s.event_order=(SELECT MAX(event_order) FROM stages WHERE run_id=s.run_id)
+        AND json_extract(c.checkpoint_json,'$.next_action')='none'
+        AND NOT EXISTS(SELECT 1 FROM stages WHERE run_id=s.run_id AND status='started')`, cutoff)
 	if err != nil {
 		return fmt.Errorf("select expired runs: %w", err)
 	}

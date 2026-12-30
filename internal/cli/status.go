@@ -38,12 +38,21 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 		fmt.Fprintln(out, "state: failed\nreason: unable to read run history")
 		return 1
 	}
-	fmt.Fprintf(out, "run: %s\nhead: %s\nplanner: %s\ndeveloper: %s\nreviewer: %s\nchecks: %d\nfixes: %d\n", details.RunID, details.Baseline.Head, details.Config.Planner, details.Config.Developer, details.Config.Reviewer, details.Checks, details.Config.MaxFixes)
+	checks := fmt.Sprint(details.Checks)
+	if details.Checks < 0 {
+		checks = "unknown"
+	}
+	fmt.Fprintf(out, "run: %s\nhead: %s\nplanner: %s\ndeveloper: %s\nreviewer: %s\nchecks: %s\nfixes: %d\n", details.RunID, details.Baseline.Head, details.Config.Planner, details.Config.Developer, details.Config.Reviewer, checks, details.Config.MaxFixes)
 	state := "unknown"
 	if details.Active {
 		state = "active"
+	} else if details.Checkpoint.FinalState != "" {
+		state = string(details.Checkpoint.FinalState)
 	} else if len(details.History) > 0 {
 		state = string(details.History[len(details.History)-1].Outcome)
+		if details.History[len(details.History)-1].Status == engine.InvocationStarted {
+			state = "interrupted"
+		}
 	}
 	fmt.Fprintf(out, "state: %s\n", state)
 	for _, entry := range details.History {
@@ -56,8 +65,8 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	} else {
 		fmt.Fprintln(out, "action: plan")
 	}
-	if len(details.History) > 0 && details.History[len(details.History)-1].Status == engine.InvocationStarted {
-		fmt.Fprintln(out, "continue: explicit continuation required")
+	if len(details.History) > 0 && details.History[len(details.History)-1].UnfinishedWrite() {
+		fmt.Fprintln(out, "continue: explicit continuation required (--continue-partial)")
 	}
 	return 0
 }

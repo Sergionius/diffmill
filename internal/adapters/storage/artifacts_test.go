@@ -56,6 +56,23 @@ func TestArtifactsArePrivateAtomicAndVerified(t *testing.T) {
 	}
 }
 
+func TestArtifactDirectoryRejectsSymlinkBeforeCreatingChildren(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), RunsDirName)
+	if err := os.Mkdir(runs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(runs, "run")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureArtifactDirectory(filepath.Join(runs, "run", "attempts", "0001")); err == nil {
+		t.Fatal("followed symlink")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("outside changed: %v %v", entries, err)
+	}
+}
+
 func TestArtifactsRejectMissingOrChangedConfirmation(t *testing.T) {
 	ctx := context.Background()
 	layout := testLayout(t)

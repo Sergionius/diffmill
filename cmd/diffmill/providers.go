@@ -75,6 +75,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		return cli.Dependencies{History: resources.store}, resources.close, nil
 	}
 	providerOptions := options
+	var resumeConfig engine.RunConfig
 	var resources *productionStorage
 	var err error
 	if options.Command == "resume" {
@@ -87,6 +88,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 			_ = resources.close()
 			return cli.Dependencies{}, nil, loadErr
 		}
+		resumeConfig = config
 		providerOptions.Planner = cli.Provider(config.Planner)
 		providerOptions.Developer = cli.Provider(config.Developer)
 		providerOptions.Reviewer = cli.Provider(config.Reviewer)
@@ -118,8 +120,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 	}
 	deps := assembleProviderDependencies(providerOptions, paths, resources.store)
 	if options.Command == "resume" {
-		config, _, _ := resources.store.LoadRun(ctx, options.RunID)
-		deps.RunConfig = config
+		deps.RunConfig = resumeConfig
 	} else {
 		config, err := engine.NewRunConfig(options.Task, string(options.Planner), string(options.Developer), string(options.Reviewer), domain.DefaultPolicy().Budget(), options.Checks)
 		if err != nil {

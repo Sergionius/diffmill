@@ -11,6 +11,7 @@ import (
 type recordingPersistence struct {
 	begins       []StageKind
 	completions  int
+	checkpoints  []Checkpoint
 	createCalls  int
 	beginFailure error
 }
@@ -23,7 +24,8 @@ func (p *recordingPersistence) BeginStage(_ context.Context, _ RunID, start Stag
 	p.begins = append(p.begins, start.Kind)
 	return p.beginFailure
 }
-func (p *recordingPersistence) CompleteStage(context.Context, RunID, InvocationID, StageResult) error {
+func (p *recordingPersistence) CompleteStage(_ context.Context, _ RunID, _ InvocationID, r StageResult) error {
+	p.checkpoints = append(p.checkpoints, r.Checkpoint)
 	p.completions++
 	return nil
 }
@@ -64,7 +66,7 @@ func TestRunPersistsBeforeExternalCallsAndAfterConfirmedBoundaries(t *testing.T)
 	if len(store.begins) != 4 || store.begins[0] != StagePlan || store.begins[1] != StageImplement || store.begins[2] != StageCheck || store.begins[3] != StageReview {
 		t.Fatalf("stage starts=%v", store.begins)
 	}
-	if store.completions != 4 {
+	if store.completions != 5 || store.checkpoints[1].CurrentSnapshot.ID == "" || !store.checkpoints[4].Terminal() || store.checkpoints[4].FinalState != domain.Accepted {
 		t.Fatalf("completions=%d", store.completions)
 	}
 }

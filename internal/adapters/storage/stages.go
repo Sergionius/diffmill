@@ -31,6 +31,10 @@ func (s *SQLiteStore) BeginStage(ctx context.Context, runID engine.RunID, start 
 	if err != nil {
 		return fmt.Errorf("insert attempt: %w", err)
 	}
+	// A replacement invocation supersedes a crashed one under the workspace lock.
+	if _, err = tx.ExecContext(ctx, `UPDATE stages SET status='interrupted', outcome='interrupted', completed_at=CURRENT_TIMESTAMP WHERE run_id=? AND status='started'`, runID); err != nil {
+		return err
+	}
 	var attemptID string
 	if err := tx.QueryRowContext(ctx, "SELECT attempt_id FROM attempts WHERE run_id = ? AND attempt = ?", string(runID), int(start.Attempt)).Scan(&attemptID); err != nil || attemptID != string(start.AttemptID) {
 		return fmt.Errorf("attempt identity conflicts")
@@ -41,6 +45,14 @@ func (s *SQLiteStore) BeginStage(ctx context.Context, runID engine.RunID, start 
 		string(start.Kind), int(start.Fix), string(engine.InvocationStarted), string(engine.OutcomeStarted), string(runID))
 	if err != nil {
 		return fmt.Errorf("record stage start: %w", err)
+	}
+	if s.lock != nil {
+		if s.lock.file == nil {
+			return fmt.Errorf("workspace lock released")
+		}
+		if _, err := s.lock.file.WriteAt([]byte(runID), 0); err != nil {
+			return err
+		}
 	}
 	startedEvent := Event{RunID: runID, Attempt: start.Attempt, InvocationID: start.InvocationID, Kind: "started", Stage: start.Kind, Status: engine.InvocationStarted, Outcome: engine.OutcomeStarted, OccurredAt: time.Now().UTC()}
 	if err := s.recordEventTx(ctx, tx, startedEvent); err != nil {
@@ -57,6 +69,10 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	if !validRunID(runID) || !invocationID.Valid() || !validInvocationStatus(result.Status) || !validWorkflowOutcome(result.Outcome) || result.Status == engine.InvocationStarted || result.Outcome == engine.OutcomeStarted {
 		return fmt.Errorf("invalid stage result")
 	}
+	if result.Checkpoint.FixContext != nil && result.Checkpoint.FixContext.Check != nil {
+		failure := result.Checkpoint.FixContext.Check
+		failure.Diagnostics = SanitizeDiagnostics(failure.Diagnostics)
+	}
 	data, err := json.Marshal(result.Checkpoint)
 	if err != nil {
 		return fmt.Errorf("encode checkpoint: %w", err)
@@ -68,16 +84,21 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	defer rollback(tx)
 	var attempt int
 	var kind string
-	if err := tx.QueryRowContext(ctx, "SELECT attempt, kind FROM stages WHERE run_id = ? AND invocation_id = ? AND status = ?", string(runID), string(invocationID), string(engine.InvocationStarted)).Scan(&attempt, &kind); err != nil {
+	var prior engine.InvocationStatus
+	if err := tx.QueryRowContext(ctx, `SELECT attempt,kind,status FROM stages WHERE run_id=? AND invocation_id=? AND event_order=(SELECT MAX(event_order) FROM stages WHERE run_id=?)`, runID, invocationID, runID).Scan(&attempt, &kind, &prior); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("stage is missing or already completed")
 		}
 		return fmt.Errorf("load stage: %w", err)
 	}
+	final := result.Status == engine.InvocationFinal && result.Outcome == engine.OutcomeFinal && result.Checkpoint.Terminal()
+	if prior != engine.InvocationStarted && !(prior == engine.InvocationConfirmed && final) {
+		return fmt.Errorf("stage already completed")
+	}
 	completedAt := time.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE stages SET status = ?, outcome = ?, completed_at = ?
 		WHERE run_id = ? AND invocation_id = ? AND status = ?`, string(result.Status), string(result.Outcome), completedAt.Format(time.RFC3339Nano),
-		string(runID), string(invocationID), string(engine.InvocationStarted))
+		string(runID), string(invocationID), prior)
 	if err != nil {
 		return fmt.Errorf("complete stage: %w", err)
 	}
@@ -85,10 +106,29 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	if err != nil || count != 1 {
 		return fmt.Errorf("stage is missing or already completed")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run_id, invocation_id, checkpoint_json) VALUES (?, ?, ?)`, string(runID), string(invocationID), string(data)); err != nil {
-		return fmt.Errorf("record checkpoint: %w", err)
+	if result.Status == engine.InvocationConfirmed || final {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run_id, invocation_id, checkpoint_json) VALUES (?, ?, ?)
+            ON CONFLICT(run_id,invocation_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json`, runID, invocationID, string(data)); err != nil {
+			return fmt.Errorf("record checkpoint: %w", err)
+		}
 	}
 	completedEvent := Event{RunID: runID, Attempt: engine.LogicalAttempt(attempt), InvocationID: invocationID, Kind: "completed", Stage: engine.StageKind(kind), Status: result.Status, Outcome: result.Outcome, OccurredAt: completedAt, SnapshotID: result.Checkpoint.CurrentSnapshot.ID}
+	cp := result.Checkpoint
+	completedEvent.Verdict = string(cp.Verdict)
+	if final {
+		completedEvent.Kind = "final"
+		completedEvent.Message = string(cp.FinalState)
+	} else if kind == string(engine.StageCheck) {
+		completedEvent.CheckIndex = len(cp.ConfirmedChecks)
+		if cp.FixContext != nil && cp.FixContext.Check != nil {
+			f := cp.FixContext.Check
+			completedEvent.CheckIndex = f.CheckIndex + 1
+			completedEvent.ExitCode = f.ExitCode
+			if _, err := tx.ExecContext(ctx, `INSERT INTO private_diagnostics(run_id,attempt,check_index,diagnostics) VALUES(?,?,?,?)`, runID, attempt, f.CheckIndex+1, f.Diagnostics); err != nil {
+				return err
+			}
+		}
+	}
 	if err := s.recordEventTx(ctx, tx, completedEvent); err != nil {
 		return fmt.Errorf("record completion event: %w", err)
 	}
@@ -104,7 +144,10 @@ func (s *SQLiteStore) LoadCheckpoint(ctx context.Context, runID engine.RunID) (e
 		return engine.Checkpoint{}, fmt.Errorf("invalid run ID")
 	}
 	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT c.checkpoint_json FROM checkpoints c JOIN stages s ON s.run_id = c.run_id AND s.invocation_id = c.invocation_id WHERE c.run_id = ? AND s.status = ? ORDER BY s.started_at DESC, s.invocation_id DESC LIMIT 1`, string(runID), string(engine.InvocationConfirmed)).Scan(&data)
+	// A missing latest checkpoint is corruption, not permission to replay an older stage.
+	err := s.db.QueryRowContext(ctx, `SELECT c.checkpoint_json FROM stages s LEFT JOIN checkpoints c
+        ON s.run_id=c.run_id AND s.invocation_id=c.invocation_id WHERE s.run_id=?
+        AND s.status IN ('confirmed','final') ORDER BY s.event_order DESC LIMIT 1`, runID).Scan(&data)
 	if err == sql.ErrNoRows {
 		return engine.Checkpoint{}, engine.ErrCheckpointNotFound
 	}

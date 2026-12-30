@@ -89,6 +89,7 @@ type RunConfig struct {
 	MaxFixes          int    `json:"max_fixes"`
 	ContractVersion   int    `json:"contract_version"`
 	ChecksFingerprint string `json:"checks_fingerprint"`
+	CheckCount        int    `json:"check_count"`
 }
 
 func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, checks []CheckSpec) (RunConfig, error) {
@@ -99,7 +100,7 @@ func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, check
 	if err != nil {
 		return RunConfig{}, err
 	}
-	return RunConfig{Task: task, Planner: planner, Developer: developer, Reviewer: reviewer, MaxFixes: maxFixes, ContractVersion: ContractVersion, ChecksFingerprint: fingerprint}, nil
+	return RunConfig{Task: task, Planner: planner, Developer: developer, Reviewer: reviewer, MaxFixes: maxFixes, ContractVersion: ContractVersion, ChecksFingerprint: fingerprint, CheckCount: len(checks)}, nil
 }
 
 // ChecksFingerprint hashes a canonical JSON array of {name, argv} values. JSON
@@ -149,6 +150,8 @@ type Checkpoint struct {
 	Attempt          LogicalAttempt         `json:"attempt"`
 	FixesUsed        FixNumber              `json:"fixes_used"`
 	ConfirmedChecks  []PersistedCheckResult `json:"confirmed_checks,omitempty"`
+	FinalState       domain.State           `json:"final_state,omitempty"`
+	ArtifactVersion  int                    `json:"artifact_version,omitempty"`
 	Verdict          domain.Verdict         `json:"verdict,omitempty"`
 	FixContext       *PersistedFixContext   `json:"fix_context,omitempty"`
 	NextAction       NextAction             `json:"next_action"`

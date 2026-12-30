@@ -74,6 +74,8 @@ func Report(r engine.Result) string {
 
 func safeReason(reason string) string {
 	switch {
+	case reason == "Diffmill workspace is already locked", reason == "run is already complete", reason == "invalid resume history", reason == "invalid resume checkpoint", reason == "invalid recovery artifacts or workspace changed unexpectedly", reason == "persistence failure", reason == "partial continuation failed", reason == "--continue-partial requires an unfinished implement or fix stage":
+		return reason
 	case reason == "context canceled":
 		return reason
 	case reason == "timeout", reason == "inactivity timeout", reason == "active tool timeout":

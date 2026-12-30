@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS runs (
   max_fixes INTEGER NOT NULL CHECK (max_fixes >= 0),
   contract_version INTEGER NOT NULL,
   checks_fingerprint TEXT NOT NULL,
+  check_count INTEGER CHECK(check_count >= 0),
   baseline_json TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -111,19 +112,20 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 	} else if version > schemaVersion || version < 1 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	} else if version < schemaVersion {
-		if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS events (
-  event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
-  attempt INTEGER NOT NULL, invocation_id TEXT NOT NULL, kind TEXT NOT NULL, stage_status TEXT NOT NULL,
-  outcome TEXT NOT NULL, check_index INTEGER NOT NULL DEFAULT 0, exit_code INTEGER NOT NULL DEFAULT 0,
-  verdict TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', occurred_at TEXT NOT NULL,
-  snapshot_id TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', UNIQUE(run_id, invocation_id, kind),
-  FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt), FOREIGN KEY (run_id, invocation_id) REFERENCES stages(run_id, invocation_id));
-CREATE INDEX IF NOT EXISTS events_run_order ON events(run_id, event_id);
-CREATE INDEX IF NOT EXISTS events_attempt_order ON events(run_id, attempt, event_id);
-CREATE TABLE IF NOT EXISTS private_diagnostics (run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE, attempt INTEGER NOT NULL, check_index INTEGER NOT NULL, diagnostics TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(run_id, attempt, check_index), FOREIGN KEY (run_id, attempt) REFERENCES attempts(run_id, attempt));
-UPDATE schema_version SET version = 2`); err != nil {
-			return fmt.Errorf("upgrade schema: %w", err)
+		// schemaSQL already creates the v2 event and diagnostics tables.
+		// Old fingerprints cannot be decoded into counts; keep them unknown.
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
 		}
+		defer rollback(tx)
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN check_count INTEGER CHECK(check_count >= 0)`); err != nil {
+			return fmt.Errorf("upgrade runs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE schema_version SET version=?`, schemaVersion); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	return nil
 }

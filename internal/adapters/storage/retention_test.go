@@ -40,6 +40,9 @@ func TestPurgeFinishedUsesControlledTimeAndKeepsActiveRuns(t *testing.T) {
 	if _, err := store.db.Exec(`UPDATE runs SET created_at = ? WHERE run_id IN (?, ?)`, old, string(finished), string(active)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.db.Exec(`UPDATE stages SET completed_at=? WHERE run_id=?`, old, finished); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PurgeFinished(ctx, time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC), 7*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}

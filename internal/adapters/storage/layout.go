@@ -152,7 +152,7 @@ func validateKnownEntries(l Layout) error {
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("storage contains symbolic link %s", path)
 		}
-		if rel == StateDBName || rel == WorkspaceLockName {
+		if rel == StateDBName || rel == WorkspaceLockName || rel == StateDBName+"-wal" || rel == StateDBName+"-shm" || rel == StateDBName+"-journal" {
 			info, err := entry.Info()
 			if err != nil {
 				return err
