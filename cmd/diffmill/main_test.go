@@ -28,12 +28,16 @@ func TestCLI(t *testing.T) {
 	}
 }
 
-func TestProductionRunFailsWithoutAgentAdapters(t *testing.T) {
+func TestProductionRunFailsBeforeAgentWhenSelectedProviderIsMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	var out, errOut bytes.Buffer
 	if code := run([]string{"run", "feature", "task"}, &out, &errOut); code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "feature adapters are not configured") {
+	if !strings.Contains(out.String(), "reason: provider unavailable") {
 		t.Fatalf("report=%q", out.String())
+	}
+	if strings.Contains(out.String(), "pi") || strings.Contains(out.String(), "claude") {
+		t.Fatalf("provider details leaked: %q", out.String())
 	}
 }

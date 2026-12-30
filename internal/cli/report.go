@@ -73,7 +73,7 @@ func safeReason(reason string) string {
 	switch {
 	case reason == "context canceled":
 		return reason
-	case reason == "timeout":
+	case reason == "timeout", reason == "inactivity timeout", reason == "active tool timeout":
 		return reason
 	case reason == "no changes":
 		return reason
@@ -105,6 +105,8 @@ func safeReason(reason string) string {
 		return engine.ErrBinaryChange.Error()
 	case reason == "feature adapters are not configured":
 		return reason
+	case strings.HasPrefix(reason, "provider unavailable"):
+		return "provider unavailable"
 	case reason == "check commands are configured without a checker":
 		return reason
 	case strings.HasPrefix(reason, "invalid check command"):

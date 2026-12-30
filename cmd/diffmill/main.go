@@ -6,9 +6,7 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/Sergionius/diffmill/internal/adapters/git"
 	"github.com/Sergionius/diffmill/internal/cli"
-	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 var version = "dev"
@@ -28,5 +26,5 @@ func run(args []string, out, errOut io.Writer) int {
 
 func runContext(ctx context.Context, args []string, out, errOut io.Writer) int {
 	workdir, _ := os.Getwd()
-	return cli.Run(ctx, args, workdir, version, out, errOut, engine.Dependencies{Workspace: git.Workspace{}})
+	return cli.RunWithFactory(ctx, args, workdir, version, out, errOut, productionDependencies)
 }

@@ -12,7 +12,22 @@ import (
 // Dependencies are supplied by the composition root or tests.
 type Dependencies = engine.Dependencies
 
+// DependencyFactory builds production dependencies only after CLI syntax has
+// been validated. Tests can continue to inject Dependencies directly through
+// Run, while the composition root uses RunWithFactory.
+type DependencyFactory func(context.Context, Options) (Dependencies, error)
+
 func Run(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, deps Dependencies) int {
+	return runParsed(ctx, args, workdir, version, out, errOut, func(context.Context, Options) (Dependencies, error) {
+		return deps, nil
+	})
+}
+
+func RunWithFactory(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, factory DependencyFactory) int {
+	return runParsed(ctx, args, workdir, version, out, errOut, factory)
+}
+
+func runParsed(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, factory DependencyFactory) int {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")) {
 		fmt.Fprint(out, Help)
 		return 0
@@ -31,6 +46,17 @@ func Run(ctx context.Context, args []string, workdir, version string, out, errOu
 		fmt.Fprint(errOut, Help)
 		return 2
 	}
+	if factory == nil {
+		fmt.Fprintln(out, "state: failed")
+		fmt.Fprintln(out, "reason: provider unavailable")
+		return 1
+	}
+	deps, err := factory(ctx, options)
+	if err != nil {
+		fmt.Fprintln(out, "state: failed")
+		fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
+		return 1
+	}
 	// Progress warnings, such as the skipped-checks notice, go to stderr
 	// while the run is still executing.
 	if options.Checks != nil {
@@ -45,11 +71,12 @@ const Help = `Diffmill — local-first software factory for coding agents
 
 Usage:
   diffmill [--help | --version | doctor]
-  diffmill run feature <task>
+  diffmill run feature <task> [--planner pi|claude] [--developer pi|claude]
+      [--reviewer pi|claude] [--check 'command [args...]']...
 
-M1 supports the feature workflow only with explicitly injected test adapters;
-production agent adapters are not connected yet. No real agent is run by the
-production binary.
+Defaults: planner=pi, developer=pi, reviewer=claude.
+Pi and Claude are launched as external agents; --check commands are trusted
+and executed directly without shell interpretation from the repository root.
 `
 
 func doctor(out io.Writer) {
