@@ -183,6 +183,24 @@ type RunArtifact struct {
 	Private bool
 }
 
+// PlanArtifact is the private, validated planning result needed by resume.
+type PlanArtifact struct {
+	Plan    string          `json:"plan"`
+	Outputs []PlannedOutput `json:"outputs"`
+}
+
+// AttemptArtifact is an immutable recovery record for one logical writing
+// attempt. Patch is the complete Git patch from Baseline to Snapshot.
+type AttemptArtifact struct {
+	Version      int      `json:"version,omitempty"`
+	Snapshot     Snapshot `json:"snapshot"`
+	Baseline     Baseline `json:"baseline"`
+	Previous     Snapshot `json:"previous_snapshot"`
+	ChangedPaths []string `json:"changed_paths"`
+	Patch        []byte   `json:"-"`
+	PatchSHA256  string   `json:"patch_sha256"`
+}
+
 type StageHistoryEntry struct {
 	RunID        RunID
 	AttemptID    AttemptID

@@ -63,11 +63,38 @@ func (Workspace) Diff(ctx context.Context, dir string, b engine.Baseline, s engi
 	if len(binaries) > 0 {
 		return engine.Comparison{ChangedPaths: changed}, fmt.Errorf("%w: %q", engine.ErrBinaryChange, binaries)
 	}
-	diff, stderr, err := command(ctx, root, nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", b.Index, s.ID)
+	diff, err := (Workspace{}).Patch(ctx, dir, b, s)
 	if err != nil {
-		return engine.Comparison{}, fmt.Errorf("cannot produce complete diff: %w", withGitOutput(err, stderr))
+		return engine.Comparison{}, err
 	}
 	return engine.Comparison{Diff: diff, ChangedPaths: changed}, nil
+}
+
+// Patch produces the complete reproducible patch between two recorded trees.
+// It receives the snapshot ID rather than reading the working copy, so later
+// mutations cannot change the persisted attempt.
+func (Workspace) Patch(ctx context.Context, dir string, b engine.Baseline, s engine.Snapshot) (string, error) {
+	root, err := repositoryRoot(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(b.Index) == "" || strings.TrimSpace(s.ID) == "" {
+		return "", fmt.Errorf("baseline and snapshot identifiers are required")
+	}
+	entries, err := changedEntries(ctx, root, b.Index, s.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.Binary {
+			return "", fmt.Errorf("%w: %q", engine.ErrBinaryChange, entry.Path)
+		}
+	}
+	diff, stderr, err := command(ctx, root, nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", b.Index, s.ID)
+	if err != nil {
+		return "", fmt.Errorf("cannot produce complete diff: %w", withGitOutput(err, stderr))
+	}
+	return diff, nil
 }
 
 type changedEntry struct {

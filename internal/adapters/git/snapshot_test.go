@@ -203,6 +203,18 @@ func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changed paths=%q, want %q", got, want)
 	}
+	patch, err := ws.Patch(ctx, dir, base, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"added", "changed", "changed too", "old mode 100644", "new mode 100755"} {
+		if !strings.Contains(patch, content) {
+			t.Fatalf("patch omitted %q: %q", content, patch)
+		}
+	}
+	if strings.Contains(patch, "similarity index") {
+		t.Fatal("rename was represented as a rename instead of deletion and addition")
+	}
 }
 
 func TestDiffRejectsRealBinaryChanges(t *testing.T) {

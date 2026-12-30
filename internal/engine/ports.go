@@ -53,6 +53,24 @@ type OutputWorkspace interface {
 	PathStatus(context.Context, string, Baseline, []string) ([]PathStatus, error)
 }
 
+// SnapshotRecovery restores a recorded snapshot without changing the real
+// working tree or index. It is deliberately separate from Workspace so small
+// in-memory Workspace fakes do not need filesystem recovery operations.
+type SnapshotRecovery interface {
+	RestoreSnapshot(context.Context, string, Baseline, Snapshot, []byte) (Snapshot, error)
+}
+
+// DurableSnapshotStore stores private recovery material as immutable files.
+// Implementations must publish a file before returning and must reject
+// replacing an already confirmed version.
+type DurableSnapshotStore interface {
+	SavePlan(context.Context, RunID, PlanArtifact) error
+	SaveAttempt(context.Context, RunID, LogicalAttempt, AttemptArtifact) error
+	SaveAttemptVersion(context.Context, RunID, LogicalAttempt, int, AttemptArtifact) error
+	LoadAttempt(context.Context, RunID, LogicalAttempt) (AttemptArtifact, error)
+	LoadAttemptVersion(context.Context, RunID, LogicalAttempt, int) (AttemptArtifact, error)
+}
+
 // Dependencies are the explicitly assembled workflow dependencies. Checks
 // is the ordered list of configured check commands, fully known before the
 // workflow starts. A Checker is required only when Checks is not empty.
