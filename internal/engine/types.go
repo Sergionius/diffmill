@@ -125,7 +125,6 @@ var (
 	// ErrDirtyWorkspace means the working tree or index is not clean.
 	ErrDirtyWorkspace = errors.New("working tree and index must be clean")
 	// ErrBinaryChange means the attempt contains binary changes that the
-	// engine does not support; the wrapped message names the offending
-	// paths, which are reportable data like ChangedPaths.
+	// engine does not support. Paths are returned separately in Comparison.
 	ErrBinaryChange = errors.New("binary changes are not supported")
 )

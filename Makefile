@@ -22,6 +22,11 @@ check-docs:
 		printf '%s\n' "$$tracked" >&2; \
 		exit 1; \
 	fi
+	@if ! found=$$(git log -1 --full-history --format=%h HEAD -- docs/); then \
+		echo 'error: cannot verify local docs history' >&2; exit 1; \
+	elif [ -n "$$found" ]; then \
+		echo "error: root docs/ appears in reachable history ($$found); removing it from the index alone is insufficient" >&2; exit 1; \
+	fi
 
 test:
 	go test ./...

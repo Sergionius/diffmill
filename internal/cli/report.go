@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/domain"
@@ -15,15 +16,21 @@ func Report(r engine.Result) string {
 		state = domain.Failed
 	}
 	fmt.Fprintf(&b, "state: %s\n", state)
+	var checkAttempt, command int
 	for _, stage := range r.History {
 		fmt.Fprintf(&b, "stage: %s", stage.Stage)
 		if stage.Attempt > 0 {
 			fmt.Fprintf(&b, " attempt=%d", stage.Attempt)
 		}
-		if stage.Check != nil {
-			if len(stage.Check.Argv) > 0 {
-				fmt.Fprintf(&b, " command=%q", strings.Join(stage.Check.Argv, " "))
+		// Even the program name or a check label can contain secrets.
+		if stage.Stage == "check" && (stage.Check == nil || !stage.Check.Skipped) {
+			if checkAttempt != stage.Attempt {
+				command, checkAttempt = 0, stage.Attempt
 			}
+			command++
+			fmt.Fprintf(&b, " command=#%d", command)
+		}
+		if stage.Check != nil {
 			switch {
 			case stage.Check.Skipped:
 				b.WriteString(" checks: skipped")
@@ -45,7 +52,16 @@ func Report(r engine.Result) string {
 		fmt.Fprintf(&b, "verdict: %s\n", r.Review.Verdict)
 	}
 	if len(r.ChangedPaths) > 0 {
-		fmt.Fprintf(&b, "changed: %s\n", strings.Join(r.ChangedPaths, ", "))
+		paths := make([]string, len(r.ChangedPaths))
+		for i, path := range r.ChangedPaths {
+			quoted := strconv.Quote(path)
+			if quoted[1:len(quoted)-1] == path && !strings.Contains(path, ",") {
+				paths[i] = path
+			} else {
+				paths[i] = quoted
+			}
+		}
+		fmt.Fprintf(&b, "changed: %s\n", strings.Join(paths, ", "))
 	}
 	if r.Reason != "" {
 		fmt.Fprintf(&b, "reason: %s\n", safeReason(r.Reason))
@@ -85,14 +101,14 @@ func safeReason(reason string) string {
 		return reason
 	case reason == "working tree and index must be clean":
 		return reason
-	case strings.HasPrefix(reason, "binary changes are not supported"):
-		return reason
+	case reason == engine.ErrBinaryChange.Error():
+		return engine.ErrBinaryChange.Error()
 	case reason == "feature adapters are not configured":
 		return reason
 	case reason == "check commands are configured without a checker":
 		return reason
 	case strings.HasPrefix(reason, "invalid check command"):
-		return reason
+		return "invalid check command"
 	case strings.HasPrefix(reason, "workspace changed"):
 		return "workspace changed unexpectedly"
 	case strings.HasPrefix(reason, "workspace unavailable"):

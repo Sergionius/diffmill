@@ -1439,7 +1439,7 @@ func TestRunSafeReasonsForDependencyFailures(t *testing.T) {
 		{name: "missing HEAD", dep: "baseline", err: fmt.Errorf("%w", ErrNoHead), want: "repository has no HEAD"},
 		{name: "dirty repository", dep: "baseline", err: fmt.Errorf("%w", ErrDirtyWorkspace), want: "working tree and index must be clean"},
 		{name: "snapshot error", dep: "snapshot", err: errors.New("cannot write snapshot tree: fatal: not a tree object"), want: "snapshot failed", noRaw: "fatal"},
-		{name: "unsupported binary change", dep: "diff", err: fmt.Errorf("%w: payload.bin", ErrBinaryChange), want: "binary changes are not supported: payload.bin"},
+		{name: "unsupported binary change", dep: "diff", err: fmt.Errorf("%w: secret", ErrBinaryChange), want: "binary changes are not supported", noRaw: "secret"},
 		{name: "planning failure", dep: "plan", err: errors.New("provider socket closed"), want: "planning failed", noRaw: "socket"},
 		{name: "implementation failure", dep: "develop", err: errors.New("agent crashed"), want: "implementation failed", noRaw: "crashed"},
 		{name: "check failure", dep: "check", err: errors.New("cannot spawn"), want: "check failed", noRaw: "spawn"},

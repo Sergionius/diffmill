@@ -13,6 +13,7 @@ func TestReportDoesNotLeakDiagnostics(t *testing.T) {
 		State:  domain.Failed,
 		Reason: "check failed",
 		History: []engine.StageRecord{{Stage: "check", Attempt: 1, Check: &engine.CheckResult{
+			Argv:     []string{"tool", "--token", "synthetic-secret"},
 			ExitCode: 1, Stdout: "RAW-STDOUT-TOKEN", Stderr: "RAW-STDERR-TOKEN", Diagnostics: "TOKEN=synthetic-secret",
 		}}},
 	}
@@ -59,7 +60,7 @@ func TestReportLabelsEachExecutedCheck(t *testing.T) {
 		},
 	}
 	got := Report(result)
-	if !strings.Contains(got, `command="go test ./..."`) || !strings.Contains(got, `command="go vet ./..."`) {
+	if !strings.Contains(got, `command=#1`) || !strings.Contains(got, `command=#2`) {
 		t.Fatalf("report=%q", got)
 	}
 	if strings.Count(got, "stage: check") != 2 {
@@ -76,7 +77,9 @@ func TestReportSafeReasonsForTerminalFailures(t *testing.T) {
 		{"timeout", "timeout"},
 		{"repository has no HEAD", "repository has no HEAD"},
 		{"working tree and index must be clean", "working tree and index must be clean"},
-		{"binary changes are not supported: payload.bin", "binary changes are not supported: payload.bin"},
+		{"binary changes are not supported", "binary changes are not supported"},
+		{"binary changes are not supported: secret", "operation failed"},
+		{"invalid check command secret", "invalid check command"},
 		{"snapshot failed", "snapshot failed"},
 		{"diff failed", "diff failed"},
 		{"fix failed", "fix failed"},
@@ -141,13 +144,10 @@ func TestReportShowsChangedPathsOnFailureWithoutRawDiagnostics(t *testing.T) {
 	}
 }
 
-// Paths with spaces, non-ASCII characters and control characters are
-// displayed verbatim: no data loss and no rewritten names, while the report
-// structure stays parseable.
-func TestReportDisplaysSpecialAndControlCharacterPathsVerbatim(t *testing.T) {
+func TestReportEscapesControlCharactersInPaths(t *testing.T) {
 	paths := []string{"отчёт.txt", "with space.txt", "таб\tуляция.txt", "перенос\nстроки.txt", "\x1b[31mпуть.txt"}
 	out := Report(engine.Result{State: domain.Accepted, ChangedPaths: paths})
-	if !strings.Contains(out, "changed: "+strings.Join(paths, ", ")) {
+	if !strings.Contains(out, `changed: отчёт.txt, with space.txt, "таб\tуляция.txt", "перенос\nстроки.txt", "\x1b[31mпуть.txt"`) || strings.ContainsAny(out, "\t\x1b") || strings.Count(out, "\n") != 2 {
 		t.Fatalf("report=%q", out)
 	}
 	if !strings.HasPrefix(out, "state: accepted\n") {

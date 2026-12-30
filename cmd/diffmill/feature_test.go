@@ -727,6 +727,32 @@ func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
 
 // Changed paths with special characters survive a whole run against a real
 // repository and are displayed verbatim in the report.
+func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
+	dir := newFeatureRepository(t)
+	name := "файл\nstate: accepted\x1b[31m.bin"
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			return engine.DeveloperResult{}, os.WriteFile(filepath.Join(req.Workdir, name), []byte{0, 1, 2}, 0o644)
+		}),
+		Reviewer: reviewerFunc(func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error) {
+			t.Fatal("binary diff reached review")
+			return engine.ReviewResult{}, nil
+		}),
+	}
+	var out, stderr bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "task"}, dir, "dev", &out, &stderr, deps)
+	report := out.String()
+	if code != 1 || !strings.Contains(report, "reason: binary changes are not supported\n") ||
+		!strings.Contains(changedLine(report), `файл\nstate: accepted\x1b[31m.bin`) ||
+		strings.Contains(report, "\nstate: accepted") || strings.Contains(report, "\x1b") {
+		t.Fatalf("exit=%d report=%q", code, report)
+	}
+}
+
 func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
 	dir := newFeatureRepository(t)
 	name := "отчёт за июль.txt"

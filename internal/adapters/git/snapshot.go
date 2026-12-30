@@ -61,7 +61,7 @@ func (Workspace) Diff(ctx context.Context, dir string, b engine.Baseline, s engi
 		}
 	}
 	if len(binaries) > 0 {
-		return engine.Comparison{}, fmt.Errorf("%w: %s", engine.ErrBinaryChange, strings.Join(binaries, ", "))
+		return engine.Comparison{ChangedPaths: changed}, fmt.Errorf("%w: %q", engine.ErrBinaryChange, binaries)
 	}
 	diff, stderr, err := command(ctx, root, nil, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", b.Index, s.ID)
 	if err != nil {
