@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/Sergionius/diffmill/internal/cli"
@@ -34,18 +33,17 @@ func TestSelectedProviderPathsOnlyRequireChosenCLIs(t *testing.T) {
 	}
 }
 
-func TestUnconfiguredProviderDoesNotFallback(t *testing.T) {
+func TestConfiguredCodexDoesNotFallback(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"codex", "omp", "opencode"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	path := filepath.Join(dir, "codex")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	_, err := productionDependencies(t.Context(), cli.Options{
+	deps, err := productionDependencies(t.Context(), cli.Options{
 		Planner: cli.ProviderCodex, Developer: cli.ProviderCodex, Reviewer: cli.ProviderCodex,
 	})
-	if err == nil || !strings.Contains(err.Error(), "not configured") {
-		t.Fatalf("error=%v, want explicit not configured error", err)
+	if err != nil || deps.Planner == nil || deps.Developer == nil || deps.Reviewer == nil {
+		t.Fatalf("deps=%+v error=%v", deps, err)
 	}
 }

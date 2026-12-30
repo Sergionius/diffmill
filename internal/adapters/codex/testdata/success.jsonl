@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"thread-anonymized"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"printf ok","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","status":"completed","aggregated_output":"ok"}}
+{"type":"item.completed","item":{"id":"msg-1","type":"agent_message","text":"final"}}
+{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":0}}
