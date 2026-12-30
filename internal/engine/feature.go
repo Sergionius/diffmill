@@ -436,7 +436,12 @@ func terminalError(ctx context.Context, err error, fallback string) Result {
 	if errors.Is(err, context.Canceled) {
 		return Result{State: domain.Interrupted, Reason: "context canceled"}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, ErrInactivityTimeout):
+		return Result{State: domain.Failed, Reason: "inactivity timeout"}
+	case errors.Is(err, ErrActiveToolTimeout):
+		return Result{State: domain.Failed, Reason: "active tool timeout"}
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrCallTimeout):
 		return Result{State: domain.Failed, Reason: "timeout"}
 	}
 	return Result{State: domain.Failed, Reason: safeFailure(err, fallback)}

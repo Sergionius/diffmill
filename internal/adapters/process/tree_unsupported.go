@@ -5,6 +5,7 @@ package process
 import (
 	"errors"
 	"os/exec"
+	"time"
 )
 
 type processTree struct{}
@@ -15,7 +16,7 @@ func validateProcessTreeSupport() error {
 
 func configureProcessTree(*exec.Cmd) {}
 
-func newProcessTree(int) (*processTree, error) {
+func newProcessTree(int, time.Duration) (*processTree, error) {
 	return nil, errors.New("controlled process trees are unsupported on this operating system")
 }
 

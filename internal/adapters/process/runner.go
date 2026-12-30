@@ -50,6 +50,10 @@ type Request struct {
 	Args       []string
 	Dir        string
 	Stdin      StdinSpec
+	// Activity is used by agent protocols to report confirmed progress and
+	// tool lifecycle events. It is ignored unless Watchdog is enabled.
+	Activity <-chan ActivityEvent
+	Watchdog bool
 
 	// StdoutRecord is called synchronously, in the stdout reader goroutine,
 	// for each newline-delimited record (or the final unterminated record).
@@ -91,18 +95,23 @@ type Result struct {
 	TechnicalError error
 }
 
-// Runner executes one process invocation.
-type Runner struct{}
+// Runner executes one process invocation with explicitly injected timeout
+// values. The zero value uses the production M2 policy.
+type Runner struct{ Policy TimeoutPolicy }
+
+func NewRunner(policy TimeoutPolicy) Runner { return Runner{Policy: policy.withDefaults()} }
 
 // Run executes req and waits exactly once for the process and its I/O workers.
-func (Runner) Run(ctx context.Context, req Request) Result {
-	return run(ctx, req)
+func (r Runner) Run(ctx context.Context, req Request) Result {
+	return runWithPolicy(ctx, req, r.Policy.withDefaults())
 }
 
 // Run is the package-level convenience form of Runner.Run.
-func Run(ctx context.Context, req Request) Result { return run(ctx, req) }
+func Run(ctx context.Context, req Request) Result {
+	return runWithPolicy(ctx, req, DefaultTimeoutPolicy())
+}
 
-func run(ctx context.Context, req Request) Result {
+func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Result {
 	result := Result{ExitCode: -1, ExitKind: ExitUnknown, Stdin: StdinResult{Mode: req.Stdin.Mode}}
 	if ctx == nil {
 		ctx = context.Background()
@@ -136,6 +145,13 @@ func run(ctx context.Context, req Request) Result {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	watchPolicy := policy
+	if !req.Watchdog {
+		watchPolicy.InactivityTimeout = 0
+		watchPolicy.ActiveToolTimeout = 0
+	}
+	watchCtx, stopWatchdog := NewWatchdog(watchPolicy).Start(runCtx, req.Activity)
+	defer stopWatchdog()
 	cmd := exec.Command(req.Executable, req.Args...)
 	cmd.Dir = req.Dir
 	configureProcessTree(cmd)
@@ -172,7 +188,7 @@ func run(ctx context.Context, req Request) Result {
 		return result
 	}
 
-	tree, treeErr := newProcessTree(cmd.Process.Pid)
+	tree, treeErr := newProcessTree(cmd.Process.Pid, policy.GracePeriod)
 	if treeErr != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -185,7 +201,7 @@ func run(ctx context.Context, req Request) Result {
 	stopTree := func() { stopOnce.Do(func() { stopErr = tree.stopProcessesOnce() }) }
 	go func() {
 		select {
-		case <-runCtx.Done():
+		case <-watchCtx.Done():
 			stopTree()
 		case <-tree.done:
 		}
@@ -226,7 +242,7 @@ func run(ctx context.Context, req Request) Result {
 				return
 			}
 			if req.Stdin.KeepOpen {
-				<-runCtx.Done()
+				<-watchCtx.Done()
 				return
 			}
 			n, writeErr := stdin.Write(req.Stdin.Data)
@@ -270,6 +286,9 @@ func run(ctx context.Context, req Request) Result {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		result.ExitKind = ExitCanceled
 		result.TechnicalError = ctxErr
+	} else if cause := context.Cause(watchCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+		result.ExitKind = ExitTransportError
+		result.TechnicalError = cause
 	} else {
 		mu.Lock()
 		result.TechnicalError = streamErr

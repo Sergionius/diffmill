@@ -120,6 +120,12 @@ type Result struct {
 // safe report reasons instead of forwarding raw infrastructure error text
 // to the user report.
 var (
+	// Neutral timeout errors let adapters translate process watchdog causes
+	// without importing the process adapter into Engine.
+	ErrCallTimeout       = errors.New("call timeout")
+	ErrInactivityTimeout = errors.New("inactivity timeout")
+	ErrActiveToolTimeout = errors.New("active tool timeout")
+
 	// ErrNoHead means the repository has no commit to baseline against.
 	ErrNoHead = errors.New("repository has no HEAD")
 	// ErrDirtyWorkspace means the working tree or index is not clean.

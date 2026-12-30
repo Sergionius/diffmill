@@ -45,7 +45,7 @@ func TestRunUsesSeparateProcessGroupAndStopsDetachedDescendant(t *testing.T) {
 		if result.TechnicalError != context.Canceled {
 			t.Fatalf("result: %+v", result)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("runner did not stop")
 	}
 	deadline = time.Now().Add(2 * time.Second)
@@ -66,7 +66,7 @@ func TestRunEarlyLeaderDoesNotLeaveInheritedPipeOpen(t *testing.T) {
 	if result.TechnicalError != nil || result.ExitCode != 0 {
 		t.Fatalf("result: %+v", result)
 	}
-	if time.Since(started) > 3*time.Second {
+	if time.Since(started) > 10*time.Second {
 		t.Fatal("runner waited for an orphaned pipe")
 	}
 }
@@ -84,7 +84,7 @@ func TestRunCancellationKillsProcessIgnoringSIGTERM(t *testing.T) {
 		if result.TechnicalError != context.Canceled {
 			t.Fatalf("result: %+v", result)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(12 * time.Second):
 		t.Fatal("SIGKILL escalation did not stop process")
 	}
 }

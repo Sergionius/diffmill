@@ -13,10 +13,7 @@ import (
 	"time"
 )
 
-const (
-	treePollInterval = 20 * time.Millisecond
-	treeGracePeriod  = 250 * time.Millisecond
-)
+const treePollInterval = 20 * time.Millisecond
 
 type processIdentity struct {
 	pid   int
@@ -36,6 +33,7 @@ type processTree struct {
 	done         chan struct{}
 	once         sync.Once
 	leaderExited bool
+	grace        time.Duration
 }
 
 func validateProcessTreeSupport() error { return nil }
@@ -44,7 +42,7 @@ func configureProcessTree(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func newProcessTree(pid int) (*processTree, error) {
+func newProcessTree(pid int, grace time.Duration) (*processTree, error) {
 	rows, err := processTable()
 	if err != nil {
 		return nil, fmt.Errorf("observe process tree: %w", err)
@@ -53,7 +51,10 @@ func newProcessTree(pid int) (*processTree, error) {
 	if !ok {
 		return nil, fmt.Errorf("observe process tree: process %d disappeared", pid)
 	}
-	t := &processTree{leader: pid, pgid: leader.pgid, known: map[int]processIdentity{pid: leader}, stop: make(chan struct{}), done: make(chan struct{})}
+	if grace <= 0 {
+		grace = DefaultGracePeriod
+	}
+	t := &processTree{leader: pid, pgid: leader.pgid, grace: grace, known: map[int]processIdentity{pid: leader}, stop: make(chan struct{}), done: make(chan struct{})}
 	go t.observe()
 	return t, nil
 }
@@ -136,7 +137,7 @@ func (t *processTree) signalKnown(includeGroup, waitGrace bool) error {
 	}
 	t.mu.Unlock()
 	if waitGrace {
-		timer := time.NewTimer(treeGracePeriod)
+		timer := time.NewTimer(t.grace)
 		<-timer.C
 	}
 	t.mu.Lock()

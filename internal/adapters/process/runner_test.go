@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -159,6 +160,38 @@ func TestRunBidirectionalStdinCallbackAndContext(t *testing.T) {
 	cancelled := runHelper(ctx, Request{Executable: os.Args[0], Args: []string{"slow"}})
 	if cancelled.TechnicalError != context.Canceled {
 		t.Fatalf("cancel: %+v", cancelled)
+	}
+}
+
+func TestRunnerWatchdogStopsSilentAgentAndUsesOverallDeadline(t *testing.T) {
+	policy := TimeoutPolicy{CallTimeout: 250 * time.Millisecond, InactivityTimeout: 40 * time.Millisecond, ActiveToolTimeout: 80 * time.Millisecond, GracePeriod: 10 * time.Millisecond}
+	runner := NewRunner(policy)
+	result := runner.Run(context.Background(), Request{Executable: os.Args[0], Args: []string{"ignore-term"}, Watchdog: true})
+	if !errors.Is(result.TechnicalError, ErrInactivityTimeout) {
+		t.Fatalf("silent agent result=%+v", result)
+	}
+
+	events := make(chan ActivityEvent, 16)
+	stopEvents := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				select {
+				case events <- ActivityEvent{Kind: ActivityProgress}:
+				default:
+				}
+			case <-stopEvents:
+				return
+			}
+		}
+	}()
+	result = runner.Run(context.Background(), Request{Executable: os.Args[0], Args: []string{"ignore-term"}, Watchdog: true, Activity: events})
+	close(stopEvents)
+	if !errors.Is(result.TechnicalError, ErrCallTimeout) {
+		t.Fatalf("progressing agent result=%+v", result)
 	}
 }
 
