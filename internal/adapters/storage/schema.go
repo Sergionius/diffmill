@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS runs (
   contract_version INTEGER NOT NULL,
   checks_fingerprint TEXT NOT NULL,
   check_count INTEGER CHECK(check_count >= 0),
+  planner_model TEXT,
+  developer_model TEXT,
+  reviewer_model TEXT,
+  step_timeout INTEGER CHECK(step_timeout > 0),
+  project_config_present INTEGER CHECK(project_config_present IN (0, 1)),
+  project_config_sha256 TEXT,
+  project_checks INTEGER CHECK(project_checks >= 0),
+  cli_checks INTEGER CHECK(cli_checks >= 0),
+  config_version INTEGER,
   baseline_json TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -112,15 +121,32 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 	} else if version > schemaVersion || version < 1 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	} else if version < schemaVersion {
-		// schemaSQL already creates the v2 event and diagnostics tables.
-		// Old fingerprints cannot be decoded into counts; keep them unknown.
+		// Migrations are deliberately sequential and transactional. SQLite does
+		// not support IF NOT EXISTS on ALTER TABLE, so inspect each column first;
+		// this keeps the v2 check_count migration separate from the M4 fields.
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		defer rollback(tx)
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN check_count INTEGER CHECK(check_count >= 0)`); err != nil {
-			return fmt.Errorf("upgrade runs: %w", err)
+		if version < 3 {
+			if err := addColumnIfMissing(ctx, tx, "check_count", "INTEGER CHECK(check_count >= 0)"); err != nil {
+				return fmt.Errorf("upgrade runs check_count: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE schema_version SET version=3`); err != nil {
+				return err
+			}
+		}
+		for _, column := range []struct{ name, definition string }{
+			{"planner_model", "TEXT"}, {"developer_model", "TEXT"}, {"reviewer_model", "TEXT"},
+			{"step_timeout", "INTEGER CHECK(step_timeout > 0)"},
+			{"project_config_present", "INTEGER CHECK(project_config_present IN (0, 1))"},
+			{"project_config_sha256", "TEXT"}, {"project_checks", "INTEGER CHECK(project_checks >= 0)"},
+			{"cli_checks", "INTEGER CHECK(cli_checks >= 0)"}, {"config_version", "INTEGER"},
+		} {
+			if err := addColumnIfMissing(ctx, tx, column.name, column.definition); err != nil {
+				return fmt.Errorf("upgrade runs %s: %w", column.name, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE schema_version SET version=?`, schemaVersion); err != nil {
 			return err
@@ -128,4 +154,16 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 		return tx.Commit()
 	}
 	return nil
+}
+
+func addColumnIfMissing(ctx context.Context, tx *sql.Tx, name, definition string) error {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('runs') WHERE name = ?`, name).Scan(&count); err != nil {
+		return err
+	}
+	if count != 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN `+name+` `+definition)
+	return err
 }

@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/engine"
 )
@@ -15,6 +17,30 @@ func testConfig(t *testing.T) engine.RunConfig {
 		t.Fatal(err)
 	}
 	return config
+}
+
+func TestSQLiteRoundTripsM4RunConfig(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLite(ctx, testLayout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	config, err := engine.NewM4RunConfig("task", "pi", "pi", "claude", "provider/planner", "provider/developer", "claude/reviewer", 0, 2*time.Minute, true, strings.Repeat("b", 64), 1, 1, []engine.CheckSpec{{Name: "test", Argv: []string{"go", "test"}}, {Name: "extra", Argv: []string{"go", "vet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.CreateRun(ctx, config, engine.Baseline{Head: "head"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := store.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded != config {
+		t.Fatalf("round-trip mismatch:\nwant=%+v\n got=%+v", config, loaded)
+	}
 }
 
 func TestSQLiteRunStagesAreAtomicAndOrdered(t *testing.T) {

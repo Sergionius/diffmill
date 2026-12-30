@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestChecksFingerprintPreservesArgBoundariesAndOrder(t *testing.T) {
@@ -25,6 +27,19 @@ func TestChecksFingerprintPreservesArgBoundariesAndOrder(t *testing.T) {
 	}
 	if one == two || three == four || one == three {
 		t.Fatalf("fingerprints collapsed boundaries or order: %q %q %q %q", one, two, three, four)
+	}
+}
+
+func TestNewM4RunConfigPreservesEffectiveConfiguration(t *testing.T) {
+	config, err := NewM4RunConfig("task", "pi", "pi", "claude", "openai-codex/model-a", "openai-codex/model-b", "claude/model-c", 0, 3*time.Minute, true, strings.Repeat("a", 64), 1, 1, []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}, {Name: "lint", Argv: []string{"go", "vet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.ConfigVersion != ConfigVersion || config.MaxFixes != 0 || config.StepTimeout != 3*time.Minute || config.ProjectChecks != 1 || config.CLIChecks != 1 || config.CheckCount != 2 || config.ProjectConfigSHA256 == "" {
+		t.Fatalf("unexpected M4 config: %+v", config)
+	}
+	if err := ValidateRunConfig(config); err != nil {
+		t.Fatal(err)
 	}
 }
 

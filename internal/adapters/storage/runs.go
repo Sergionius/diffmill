@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, baseline engine.Baseline) (engine.RunID, error) {
-	if config.ContractVersion != engine.ContractVersion || config.Task == "" || config.MaxFixes < 0 {
-		return "", fmt.Errorf("invalid run configuration")
+	if err := engine.ValidateRunConfig(config); err != nil {
+		return "", err
 	}
 	if baseline.Head == "" {
 		return "", fmt.Errorf("baseline HEAD is required")
@@ -29,10 +30,19 @@ func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, ba
 		return "", fmt.Errorf("begin create run: %w", err)
 	}
 	defer rollback(tx)
+	var plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion any
+	if config.ConfigVersion != 0 {
+		plannerModel, developerModel, reviewerModel = config.PlannerModel, config.DeveloperModel, config.ReviewerModel
+		stepTimeout, projectPresent, projectSHA = int64(config.StepTimeout), boolInt(config.ProjectConfigPresent), config.ProjectConfigSHA256
+		projectChecks, cliChecks, configVersion = config.ProjectChecks, config.CLIChecks, config.ConfigVersion
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs
-		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json, check_count)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), config.Task, config.Planner, config.Developer,
-		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, string(data), config.CheckCount)
+		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, check_count,
+		 planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256,
+		 project_checks, cli_checks, config_version, baseline_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), config.Task, config.Planner, config.Developer,
+		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, nullableInt(config.CheckCount),
+		plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, string(data))
 	if err != nil {
 		return "", fmt.Errorf("insert run: %w", err)
 	}
@@ -50,21 +60,57 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 	var baseline engine.Baseline
 	var baselineJSON string
 	countExpr := "COALESCE(check_count,-1)"
+	m4Expr := "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version"
 	if s.legacyCounts {
 		countExpr = "-1"
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, baseline_json, `+countExpr+` FROM runs WHERE run_id = ?`, string(id))
-	if err := row.Scan(&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &baselineJSON, &config.CheckCount); err != nil {
+	if s.legacyM4 {
+		m4Expr = "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
+	}
+	var plannerModel, developerModel, reviewerModel, projectSHA sql.NullString
+	var stepTimeout, projectPresent, projectChecks, cliChecks, configVersion sql.NullInt64
+	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, `+countExpr+`, `+m4Expr+`, baseline_json FROM runs WHERE run_id = ?`, string(id))
+	if err := row.Scan(&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &config.CheckCount, &plannerModel, &developerModel, &reviewerModel, &stepTimeout, &projectPresent, &projectSHA, &projectChecks, &cliChecks, &configVersion, &baselineJSON); err != nil {
 		if err == sql.ErrNoRows {
 			return engine.RunConfig{}, engine.Baseline{}, ErrNotFound
 		}
 		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("load run: %w", err)
 	}
+	if plannerModel.Valid {
+		config.PlannerModel = plannerModel.String
+	}
+	if developerModel.Valid {
+		config.DeveloperModel = developerModel.String
+	}
+	if reviewerModel.Valid {
+		config.ReviewerModel = reviewerModel.String
+	}
+	if stepTimeout.Valid {
+		config.StepTimeout = time.Duration(stepTimeout.Int64)
+	}
+	if projectPresent.Valid {
+		config.ProjectConfigPresent = projectPresent.Int64 != 0
+	}
+	if projectSHA.Valid {
+		config.ProjectConfigSHA256 = projectSHA.String
+	}
+	if projectChecks.Valid {
+		config.ProjectChecks = int(projectChecks.Int64)
+	}
+	if cliChecks.Valid {
+		config.CLIChecks = int(cliChecks.Int64)
+	}
+	if configVersion.Valid {
+		config.ConfigVersion = int(configVersion.Int64)
+	}
 	if err := json.Unmarshal([]byte(baselineJSON), &baseline); err != nil || baseline.Head == "" {
 		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("invalid stored baseline")
 	}
-	if !validRunID(id) || config.ContractVersion != engine.ContractVersion {
+	if !validRunID(id) {
 		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("invalid stored run")
+	}
+	if err := engine.ValidateRunConfig(config); err != nil {
+		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("invalid stored run: %w", err)
 	}
 	return config, baseline, nil
 }
@@ -123,6 +169,13 @@ func (s *SQLiteStore) LoadRunDetails(ctx context.Context, id engine.RunID) (engi
 	}
 	checks := config.CheckCount
 	return engine.RunDetails{RunID: id, Config: config, Baseline: baseline, History: history, Checkpoint: checkpoint, HasCheckpoint: hasCheckpoint, Active: active, Checks: checks}, nil
+}
+
+func nullableInt(value int) any {
+	if value < 0 {
+		return nil
+	}
+	return value
 }
 
 func rollback(tx *sql.Tx) { _ = tx.Rollback() }

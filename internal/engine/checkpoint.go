@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
@@ -81,15 +82,26 @@ func validIdentifier(value string) bool {
 // RunConfig is the immutable user-facing configuration needed to resume a run.
 // Provider names are opaque registry keys; no executable path or adapter is
 // persisted here.
+const ConfigVersion = 1
+
 type RunConfig struct {
-	Task              string `json:"task"`
-	Planner           string `json:"planner"`
-	Developer         string `json:"developer"`
-	Reviewer          string `json:"reviewer"`
-	MaxFixes          int    `json:"max_fixes"`
-	ContractVersion   int    `json:"contract_version"`
-	ChecksFingerprint string `json:"checks_fingerprint"`
-	CheckCount        int    `json:"check_count"`
+	Task                 string        `json:"task"`
+	Planner              string        `json:"planner"`
+	Developer            string        `json:"developer"`
+	Reviewer             string        `json:"reviewer"`
+	PlannerModel         string        `json:"planner_model,omitempty"`
+	DeveloperModel       string        `json:"developer_model,omitempty"`
+	ReviewerModel        string        `json:"reviewer_model,omitempty"`
+	MaxFixes             int           `json:"max_fixes"`
+	StepTimeout          time.Duration `json:"step_timeout_ns,omitempty"`
+	ProjectConfigPresent bool          `json:"project_config_present"`
+	ProjectConfigSHA256  string        `json:"project_config_sha256,omitempty"`
+	ProjectChecks        int           `json:"project_checks"`
+	CLIChecks            int           `json:"cli_checks"`
+	ContractVersion      int           `json:"contract_version"`
+	ConfigVersion        int           `json:"config_version,omitempty"`
+	ChecksFingerprint    string        `json:"checks_fingerprint"`
+	CheckCount           int           `json:"check_count"`
 }
 
 func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, checks []CheckSpec) (RunConfig, error) {
@@ -101,6 +113,59 @@ func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, check
 		return RunConfig{}, err
 	}
 	return RunConfig{Task: task, Planner: planner, Developer: developer, Reviewer: reviewer, MaxFixes: maxFixes, ContractVersion: ContractVersion, ChecksFingerprint: fingerprint, CheckCount: len(checks)}, nil
+}
+
+// NewM4RunConfig constructs the complete versioned configuration persisted for
+// new M4 runs. The older constructor intentionally remains available for M3
+// fixtures and historical compatibility.
+func NewM4RunConfig(task, planner, developer, reviewer, plannerModel, developerModel, reviewerModel string, maxFixes int, stepTimeout time.Duration, projectPresent bool, projectSHA256 string, projectChecks, cliChecks int, checks []CheckSpec) (RunConfig, error) {
+	if strings.TrimSpace(task) == "" || planner == "" || developer == "" || reviewer == "" ||
+		plannerModel == "" || developerModel == "" || reviewerModel == "" || maxFixes < 0 || stepTimeout <= 0 ||
+		projectChecks < 0 || cliChecks < 0 || len(checks) != projectChecks+cliChecks {
+		return RunConfig{}, errors.New("invalid M4 run configuration")
+	}
+	if !projectPresent && projectSHA256 != "" || projectPresent && !validSHA256(projectSHA256) {
+		return RunConfig{}, errors.New("invalid project configuration identity")
+	}
+	fingerprint, err := ChecksFingerprint(checks)
+	if err != nil {
+		return RunConfig{}, err
+	}
+	return RunConfig{Task: task, Planner: planner, Developer: developer, Reviewer: reviewer,
+		PlannerModel: plannerModel, DeveloperModel: developerModel, ReviewerModel: reviewerModel,
+		MaxFixes: maxFixes, StepTimeout: stepTimeout, ProjectConfigPresent: projectPresent,
+		ProjectConfigSHA256: projectSHA256, ProjectChecks: projectChecks, CLIChecks: cliChecks,
+		ContractVersion: ContractVersion, ConfigVersion: ConfigVersion, ChecksFingerprint: fingerprint,
+		CheckCount: len(checks)}, nil
+}
+
+// ValidateRunConfig checks both legacy M3 records and complete M4 records.
+// A legacy record is intentionally not upgraded with invented values.
+func ValidateRunConfig(config RunConfig) error {
+	if strings.TrimSpace(config.Task) == "" || config.Planner == "" || config.Developer == "" || config.Reviewer == "" || config.MaxFixes < 0 || config.ContractVersion != ContractVersion {
+		return errors.New("invalid run configuration")
+	}
+	if config.ConfigVersion == 0 {
+		return nil
+	}
+	if config.ConfigVersion != ConfigVersion || config.PlannerModel == "" || config.DeveloperModel == "" || config.ReviewerModel == "" || config.StepTimeout <= 0 || config.ProjectChecks < 0 || config.CLIChecks < 0 || config.CheckCount < 0 || config.CheckCount != config.ProjectChecks+config.CLIChecks {
+		return errors.New("invalid M4 run configuration")
+	}
+	if !config.ProjectConfigPresent && config.ProjectConfigSHA256 != "" || config.ProjectConfigPresent && !validSHA256(config.ProjectConfigSHA256) {
+		return errors.New("invalid project configuration identity")
+	}
+	if config.ChecksFingerprint == "" {
+		return errors.New("missing checks fingerprint")
+	}
+	return nil
+}
+
+func validSHA256(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 // ChecksFingerprint hashes a canonical JSON array of {name, argv} values. JSON

@@ -25,6 +25,7 @@ type SQLiteStore struct {
 	layout       Layout
 	lock         *WorkspaceLock
 	legacyCounts bool
+	legacyM4     bool
 }
 
 func NewRunID() (engine.RunID, error) {
@@ -118,7 +119,8 @@ func (s *SQLiteStore) check(ctx context.Context, readOnly bool) error {
 		return fmt.Errorf("validate SQLite schema: %w", err)
 	}
 	s.legacyCounts = readOnly && version == 2
-	if version != schemaVersion && !s.legacyCounts {
+	s.legacyM4 = readOnly && version >= 2 && version < 4
+	if version != schemaVersion && !s.legacyCounts && !s.legacyM4 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	}
 	var integrity string
