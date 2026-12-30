@@ -2,31 +2,97 @@
 
 A local-first software factory for coding agents.
 
-## Current state: M1
+## Current state: M2
 
-Diffmill has a sequential `feature` workflow: plan, implement, engine-ordered checks, review, and bounded fixes. The engine captures one immutable snapshot per attempt; the full diff, changed paths, check results, review verdict, and acceptance are all bound to that snapshot, so an unexpected working-copy change fails the run instead of being accepted. Checks are configured as an explicit ordered command list and executed one command per call: the run stops after the first failing command and restarts from the first command after each fix. Diagnostics passed to the executor are bounded to a 16 KiB UTF-8-safe tail; raw command output stays in the run history. Review verdicts are strict JSON with exact field names and no ambiguous duplicates. Context cancellation is reported as `interrupted`, a deadline expiry as `failed`; safe reasons are shown instead of raw infrastructure errors. The workflow can be launched from any subdirectory: the Git adapter operates at the canonical repository root without touching the real index. Snapshot and freshness checks happen at stage boundaries; they are not full isolation from concurrent writes to the working copy.
+Diffmill runs a sequential `feature` workflow with real local Pi and Claude adapters: plan, implement, run the explicitly configured checks, review, and perform bounded fixes when checks or review findings require them. The engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and the shared budget of two fixes; agents do not control the workflow.
 
-The engine is verified by integration tests with injected fake Planner, Developer, Checker, Reviewer, and Workspace dependencies. No external AI service is required for those tests.
+The default roles are Pi Planner, Pi Developer, and Claude Reviewer. Each stage is a fresh, independent agent session with its complete context supplied explicitly. The production command runs agents and trusted checks directly, without pretending that they are test doubles:
 
-Real agent adapters are not connected yet. Consequently, the ordinary `diffmill run feature <task>` command stops with a clear failure before changing files; it does not pretend to execute a task.
+```sh
+diffmill run feature "Добавить валидацию email"
+```
+
+A non-empty diff that passes all configured checks and receives approval is `accepted`. Approval without configured checks is `unverified` (exit 3), because acceptance was not independently verified. An empty diff, failed checks after the fix budget, invalid review, protocol failure, timeout, or other technical failure is not accepted. Partial file changes are preserved when an agent or check is interrupted or fails; Diffmill does not automatically roll them back.
+
+## Requirements and provider setup
+
+Install and authorize the provider CLIs before running a real workflow:
+
+- Pi must be available as `pi` on `PATH` and authorized for the account/model selection used by the local installation.
+- Claude Code must be available as `claude` on `PATH` and authorized for the account used by the local installation.
+- Git must be available as `git`.
+
+The locally verified M2 CLI versions are Pi `1.12.0` and Claude Code `2.1.346`. The compatible modes used by the adapters are Pi `--mode rpc` with JSONL `prompt`/settlement events, and Claude Code `--print --input-format text --output-format stream-json`. Diffmill also uses fresh-session and non-interactive safety options for both providers. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
+
+No credentials are read or configured by Diffmill. Provider authorization happens in the provider CLI itself. Real runs can consume tokens and send the task, plan, diff, diagnostics, and review context to the selected provider.
+
+## Running a feature
+
+The ordinary run uses Pi / Pi / Claude:
+
+```sh
+diffmill run feature "Добавить валидацию email"
+```
+
+Roles can be selected independently:
+
+```sh
+diffmill run feature "Добавить валидацию email" \
+  --planner claude --developer claude --reviewer pi
+```
+
+The same provider can perform every role:
+
+```sh
+diffmill run feature "Добавить валидацию email" \
+  --planner pi --developer pi --reviewer pi
+```
+
+Checks are repeatable and remain in the order supplied. They run from the canonical Git repository root, and the complete ordered list starts again after every fix:
+
+```sh
+diffmill run feature "Добавить валидацию email" \
+  --check 'go vet ./...' \
+  --check 'go test ./...'
+```
+
+`--check` accepts one command line value. Diffmill parses it into argv with spaces, single or double quotes, and escaping. It does not invoke a shell: there is no environment expansion, globbing, command substitution, pipe, or redirection. Empty commands, malformed quoting/escaping, and shell operators are rejected before agents start. Checks are trusted commands: they can execute arbitrary programs with the current user's permissions, so only pass commands you intend to run.
+
+## Roles and safety boundaries
+
+Planner and Reviewer receive read-only provider tool allowlists. Developer receives the tools needed to read and edit files and run commands. These allowlists are enforced in the Pi and Claude CLI invocations as well as described in role prompts; they are not a full operating-system sandbox. Diffmill does not provide complete filesystem, network, credential, or resource isolation. Do not run agents in an untrusted repository or with credentials you would not expose to the selected provider.
+
+Every Plan, Implement, Fix, and Review call starts a new session. Diffmill passes the task and current workflow context explicitly, including the approved plan, current full diff, bounded check diagnostics, or current review findings as appropriate. Agents cannot change Git history, publish changes, or decide acceptance. HEAD and the real index remain protected by the Git adapter, while working-copy changes made by agents are intentionally retained.
+
+## Timeouts and interruption
+
+Each provider invocation has independent production limits:
+
+- **Call deadline:** 15 minutes for the whole invocation, regardless of progress.
+- **Inactivity timeout:** 2 minutes without confirmed provider progress while no tool is active.
+- **Active-tool timeout:** 10 minutes per active tool; output from a tool does not extend this deadline.
+- The process-tree termination grace period is 3 seconds after cancellation or timeout.
+
+Progress and tool lifecycle events from Pi and Claude drive the watchdog. A quiet active tool is allowed until its active-tool deadline; a continuously progressing invocation still stops at the call deadline. Ctrl-C is propagated through the workflow, stops the managed process tree on macOS and Linux, preserves partial changes, and reports `interrupted` (exit 130). Timeouts and technical failures report `failed`. Detached descendants discovered as part of the managed process tree are terminated with SIGTERM followed by bounded SIGKILL escalation where necessary.
 
 ## Architecture
 
 The code uses Clean Lite with Hexagonal boundaries:
 
 - `internal/domain` contains pure states, verdicts, and acceptance policies.
-- `internal/engine` owns workflow orchestration and defines the ports it consumes.
-- `internal/cli` parses commands and renders reports; it does not implement acceptance rules.
+- `internal/engine` owns workflow orchestration, snapshot checks, bounded fixes, and the ports it consumes.
+- `internal/cli` parses providers and shell-free checks and renders safe reports.
 - `internal/adapters/git` provides Git baseline, verification, immutable snapshots, diff, and changed-path operations at the canonical repository root.
-- `cmd/diffmill` is the composition root that wires concrete dependencies.
+- `internal/adapters/process` provides shell-free process execution, stdin/stdout/stderr handling, process-tree supervision, watchdogs, and the real Checker.
+- `internal/adapters/prompts` provides shared role prompts.
+- `internal/adapters/pi` and `internal/adapters/claude` translate their confirmed CLI protocols into the Engine ports.
+- `cmd/diffmill` is the composition root that selects providers and wires production dependencies.
 
 Dependencies point inward: domain has no internal dependencies; engine depends on domain; CLI depends on engine/domain; adapters implement engine ports; the composition root assembles them. Engine does not import CLI or concrete adapters.
 
-The default workflow allows two domain fixes shared by failed checks and review findings. `accepted` means a non-empty diff passed all configured checks and received valid approval for the current snapshot. `unverified` means review approved but no checks were configured, so acceptance was not proven.
-
 ## Build and check
 
-Requires Go 1.26+, Make, and Git. No API keys, agent sessions, or external services are needed for tests. Integration tests create isolated temporary Git repositories.
+Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens. The checked scenarios include both provider role combinations, fresh sessions, ordered checks and fixes, unverified runs, protocol and terminal errors, recovery events, timeout/cancellation and process-tree cleanup, nested repository directories, Unicode and spaced arguments, snapshot protection, and safe user-facing reports.
 
 ```sh
 make check build
@@ -37,8 +103,10 @@ bin/diffmill --version
 bin/diffmill doctor
 ```
 
-`doctor` only checks executables on `PATH`. It never starts an agent, checks credentials, or consumes tokens. Missing optional tools do not fail the check.
+`doctor` only checks executable availability on `PATH`; it never starts agents, checks authorization, or consumes tokens. Missing provider tools are reported without launching a workflow.
 
-## Direction
+## M2 boundary and future work
 
-Run a task from a terminal, track its plan and changes, verify the result independently, and review the diff. Real Pi and other agent adapters, persistence, resume, and project configuration remain future work; M1 stops before those features.
+M2 provides the local Pi/Claude adapters, process supervision, trusted shell-free checks, provider selection, bounded fixes, and in-memory workflow execution described above. It does not provide YAML configuration, a database, run history or artifacts, `status`/`logs`/`resume`, automatic provider fallback, model or credential configuration, parallel roles, automatic check discovery, a full sandbox, Windows support, or automatic rollback. These remain future M3–M5 directions rather than current guarantees.
+
+The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result.
