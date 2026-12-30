@@ -4,9 +4,9 @@ A local-first software factory for coding agents.
 
 ## Current state: M2
 
-Diffmill runs a sequential `feature` workflow with real local Pi and Claude adapters: plan, implement, run the explicitly configured checks, review, and perform bounded fixes when checks or review findings require them. The engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and the shared budget of two fixes; agents do not control the workflow.
+Diffmill runs a sequential `feature` workflow with independent provider selection for planning, implementation, and review. It supports five CLI providers: Pi (`pi`), Claude Code (`claude`), Codex (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). Each stage is a fresh invocation: plan, implement, run the explicitly configured checks, review, and perform bounded fixes when checks or review findings require them. The engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and the shared budget of two fixes; agents do not control the workflow.
 
-The default roles are Pi Planner, Pi Developer, and Claude Reviewer. Each stage is a fresh, independent agent session with its complete context supplied explicitly. The production command runs agents and trusted checks directly, without pretending that they are test doubles:
+The default roles are Pi Planner, Pi Developer, and Claude Reviewer. Roles can use different providers, and a selected provider is never silently replaced by another one. Each stage is a fresh, independent agent session with its complete context supplied explicitly. The production command runs agents and trusted checks directly, without pretending that they are test doubles:
 
 ```sh
 diffmill run feature "Добавить валидацию email"
@@ -22,7 +22,7 @@ Install and authorize the provider CLIs before running a real workflow:
 - Claude Code must be available as `claude` on `PATH` and authorized for the account used by the local installation.
 - Git must be available as `git`.
 
-The locally verified M2 CLI versions are Pi `1.12.0` and Claude Code `2.1.346`. The compatible modes used by the adapters are Pi `--mode rpc` with JSONL `prompt`/settlement events, and Claude Code `--print --input-format text --output-format stream-json`. Diffmill also uses fresh-session and non-interactive safety options for both providers. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
+The locally verified CLI surfaces are Pi `1.12.0`, Claude Code `2.1.346`, Codex CLI `0.177.4`, OpenCode `2.6.6`, and the installed Oh My Pi `19.9.0`. The adapters use provider-specific protocols: Pi RPC JSONL, Claude stream-json, Codex `exec --json`, OpenCode `run --format json`, and Oh My Pi RPC NDJSON. There is deliberately no universal event parser. The Codex, OpenCode, and Oh My Pi protocol fixtures are local and synthetic; they confirm parser and composition behavior, not live model compatibility. CLI releases may change; run `diffmill doctor` and confirm the installed provider's own help if upgrading.
 
 No credentials are read or configured by Diffmill. Provider authorization happens in the provider CLI itself. Real runs can consume tokens and send the task, plan, diff, diagnostics, and review context to the selected provider.
 
@@ -60,7 +60,7 @@ diffmill run feature "Добавить валидацию email" \
 
 ## Roles and safety boundaries
 
-Planner and Reviewer receive read-only provider tool allowlists. Developer receives the tools needed to read and edit files and run commands. These allowlists are enforced in the Pi and Claude CLI invocations as well as described in role prompts; they are not a full operating-system sandbox. Diffmill does not provide complete filesystem, network, credential, or resource isolation. Do not run agents in an untrusted repository or with credentials you would not expose to the selected provider.
+Planner and Reviewer receive read-only provider modes or tool allowlists. Developer receives the provider-specific tools needed to read and edit files and run commands. Codex uses `read-only` for planning/review and `workspace-write` for development; OpenCode uses its `plan` and `build` agents; Oh My Pi uses explicit read-only or write tool lists. These controls are enforced by the provider invocations where supported and described in role prompts; they are not a full operating-system sandbox. Diffmill does not provide complete filesystem, network, credential, or resource isolation. Do not run agents in an untrusted repository or with credentials you would not expose to the selected provider.
 
 Every Plan, Implement, Fix, and Review call starts a new session. Diffmill passes the task and current workflow context explicitly, including the approved plan, current full diff, bounded check diagnostics, or current review findings as appropriate. Agents cannot change Git history, publish changes, or decide acceptance. HEAD and the real index remain protected by the Git adapter, while working-copy changes made by agents are intentionally retained.
 
@@ -107,6 +107,6 @@ bin/diffmill doctor
 
 ## M2 boundary and future work
 
-M2 provides the local Pi/Claude adapters, process supervision, trusted shell-free checks, provider selection, bounded fixes, and in-memory workflow execution described above. It does not provide YAML configuration, a database, run history or artifacts, `status`/`logs`/`resume`, automatic provider fallback, model or credential configuration, parallel roles, automatic check discovery, a full sandbox, Windows support, or automatic rollback. These remain future M3–M5 directions rather than current guarantees.
+M2 provides local adapters for all five providers, provider-specific process supervision, trusted shell-free checks, provider selection, bounded fixes, and in-memory workflow execution described above. It does not provide YAML configuration, a database, run history or artifacts, `status`/`logs`/`resume`, automatic provider fallback, model or credential configuration, parallel roles, automatic check discovery, a full sandbox, Windows support, or automatic rollback. Run storage and recovery (`status`, `logs`, and `resume`) remain a separate future M3; the other items remain future M4–M5 directions rather than current guarantees.
 
-The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result.
+The repository rule is that the root `docs/` tree is local planning documentation only. Build and test commands do not depend on its presence, and it is not part of the required production runtime result. A planner must declare outputs as tracked results or local materials. A tracked result under an ignored path is rejected before the developer starts; ignored local materials may be written but never count as Git evidence of acceptance. Diffmill never changes `.gitignore`, stages files, commits automatically, or changes Git history.

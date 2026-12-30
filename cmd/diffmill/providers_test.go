@@ -33,6 +33,23 @@ func TestSelectedProviderPathsOnlyRequireChosenCLIs(t *testing.T) {
 	}
 }
 
+func TestUnavailableSelectedProviderFailsWithoutFallback(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("pi")
+	t.Setenv("PATH", dir)
+	for _, provider := range []cli.Provider{cli.ProviderClaude, cli.ProviderCodex, cli.ProviderOMP, cli.ProviderOpenCode} {
+		_, err := selectedProviderPaths(cli.Options{Planner: provider, Developer: cli.ProviderPi, Reviewer: cli.ProviderPi})
+		if err == nil {
+			t.Fatalf("%s unexpectedly succeeded without its executable", provider)
+		}
+	}
+}
+
 func TestConfiguredOpenCodeDoesNotFallback(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "opencode")

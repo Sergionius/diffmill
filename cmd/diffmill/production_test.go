@@ -22,6 +22,8 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 		{"claude-planner-claude-developer-pi-reviewer", "claude", "claude", "pi", true},
 		{"pi-only", "pi", "pi", "pi", true},
 		{"claude-only", "claude", "claude", "claude", true},
+		{"codex-opencode-omp", "codex", "opencode", "omp", true},
+		{"all-five", "codex", "omp", "opencode", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newProductionRepository(t)
@@ -43,7 +45,7 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 				"--check", "fake-check аргумент с пробелом Ω",
 			}, &out, &errOut)
 			if code != 0 || !strings.Contains(out.String(), "state: accepted") {
-				t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+				t.Fatalf("code=%d out=%q err=%q log=%q", code, out.String(), errOut.String(), string(mustProductionRead(t, log)))
 			}
 			if !tc.wantAccepted {
 				t.Fatal("scenario unexpectedly accepted")
@@ -59,6 +61,97 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 				t.Fatal("secret control value leaked into CLI output")
 			}
 		})
+	}
+}
+
+func TestProductionProviderDoublesUseFreshCalls(t *testing.T) {
+	dir := newProductionRepository(t)
+	bin, log := newProviderDoubles(t, "accept")
+	withPath(t, bin)
+	old, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	var out, errOut bytes.Buffer
+	code := runContext(context.Background(), []string{"run", "feature", "fresh", "--planner", "codex", "--developer", "omp", "--reviewer", "opencode", "--check", "fake-check"}, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "state: accepted") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	logData := string(mustProductionRead(t, log))
+	for _, provider := range []string{"codex", "omp", "opencode"} {
+		if got := strings.Count(logData, provider+" "); got != 1 {
+			t.Fatalf("%s calls=%d log=%q", provider, got, logData)
+		}
+	}
+}
+
+func TestProductionRejectsIgnoredTrackedOutputBeforeWriting(t *testing.T) {
+	dir := newProductionRepository(t)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("docs/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", ".gitignore"}, {"commit", "-q", "-m", "ignore docs"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+	bin, log := newProviderDoubles(t, "conflict")
+	withPath(t, bin)
+	old, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	var out, errOut bytes.Buffer
+	code := runContext(context.Background(), []string{"run", "feature", "conflict", "--planner", "pi", "--developer", "pi", "--reviewer", "pi"}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "state: failed") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if strings.Contains(string(mustProductionRead(t, log)), "Implementer") || string(mustProductionRead(t, filepath.Join(dir, "greeting.txt"))) != "hello\n" {
+		t.Fatal("developer wrote despite ignored tracked output conflict")
+	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = dir
+	if got, err := status.Output(); err != nil || len(got) != 0 {
+		t.Fatalf("git status=%q err=%v", got, err)
+	}
+}
+
+func TestProductionAllowsIgnoredLocalMaterialWithoutAcceptingItAsDiff(t *testing.T) {
+	dir := newProductionRepository(t)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("docs/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", ".gitignore"}, {"commit", "-q", "-m", "ignore docs"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+	bin, _ := newProviderDoubles(t, "local")
+	withPath(t, bin)
+	old, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	var out, errOut bytes.Buffer
+	code := runContext(context.Background(), []string{"run", "feature", "local", "--planner", "pi", "--developer", "pi", "--reviewer", "pi"}, &out, &errOut)
+	if code != 3 || !strings.Contains(out.String(), "state: unverified") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = dir
+	got, err := status.Output()
+	if err != nil || strings.Contains(string(got), "docs/notes.md") || !strings.Contains(string(got), "greeting.txt") {
+		t.Fatalf("git status=%q err=%v", got, err)
 	}
 }
 
@@ -125,8 +218,13 @@ line=$(IFS= read -r x; printf '%s' "$x")
 printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
-if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
-if printf '%s' "$line" | grep -q 'Diffmill Planner'; then plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; else plan='plan'; fi
+if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then
+  printf 'v1\n' > greeting.txt
+  if [ "$FAKE_MODE" = local ]; then mkdir -p docs; printf 'local\n' > docs/notes.md; fi
+fi
+if printf '%s' "$line" | grep -q 'Diffmill Planner'; then
+  if [ "$FAKE_MODE" = conflict ]; then plan='{"plan":"plan","outputs":[{"path":"docs/result.md","kind":"tracked"}]}' ; elif [ "$FAKE_MODE" = local ]; then plan='{"plan":"plan","outputs":[{"path":"docs/notes.md","kind":"local"}]}' ; else plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; fi
+else plan='plan'; fi
 escaped=$(printf '%s' "$plan" | sed 's/\\/\\\\/g; s/"/\\"/g')
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$escaped"
 if printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then
@@ -148,6 +246,7 @@ prompt=$(cat)
 printf 'claude %s\n' "$prompt" >> "$FAKE_LOG"
 if printf '%s' "$prompt" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then
   if printf '%s' "$prompt" | grep -q '^2$'; then printf 'v3\n' > greeting.txt; elif printf '%s' "$prompt" | grep -q '^1$'; then printf 'v2\n' > greeting.txt; else printf 'v1\n' > greeting.txt; fi
+  if [ "$FAKE_MODE" = local ]; then mkdir -p docs; printf 'local\n' > docs/notes.md; fi
 fi
 review=0
 if printf '%s' "$prompt" | grep -q 'Diffmill Reviewer'; then review=1; fi
@@ -161,8 +260,38 @@ printf 'fake-check %s\n' "$*" >> "$FAKE_LOG"
 if [ "$FAKE_MODE" = budget ] && [ -f greeting.txt ] && grep -q '^v1$' greeting.txt; then exit 1; fi
 exit 0
 `
+	codex := `#!/bin/sh
+prompt=$(cat)
+printf 'codex %s\n' "$prompt" >> "$FAKE_LOG"
+if printf '%s' "$prompt" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
+if printf '%s' "$prompt" | grep -q 'Diffmill Planner'; then result='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; elif printf '%s' "$prompt" | grep -q 'Diffmill Reviewer'; then result='{"verdict":"approve","findings":[]}' ; else result='summary'; fi
+printf '%s\n' '{"type":"thread.started"}' '{"type":"turn.started"}'
+printf '{"type":"item.completed","item":{"type":"agent_message","id":"m1","text":"%s"}}\n' "$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '%s\n' '{"type":"turn.completed"}'
+`
+	opencode := `#!/bin/sh
+prompt=$*
+printf 'opencode %s\n' "$prompt" >> "$FAKE_LOG"
+if printf '%s' "$prompt" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
+if printf '%s' "$prompt" | grep -q 'Diffmill Planner'; then result='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; elif printf '%s' "$prompt" | grep -q 'Diffmill Reviewer'; then result='{"verdict":"approve","findings":[]}' ; else result='summary'; fi
+printf '%s\n' '{"type":"step_start","part":{}}'
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '%s\n' '{"type":"step_finish","part":{"reason":"stop"}}'
+`
+	omp := `#!/bin/sh
+line=$(IFS= read -r x; printf '%s' "$x")
+printf 'omp %s\n' "$line" >> "$FAKE_LOG"
+if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then printf 'v1\n' > greeting.txt; fi
+if printf '%s' "$line" | grep -q 'Diffmill Planner'; then result='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; elif printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then result='{"verdict":"approve","findings":[]}' ; else result='summary'; fi
+printf '%s\n' '{"type":"ready"}'
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(printf '%s' "$result" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+printf '%s\n' '{"type":"prompt_result","status":"completed"}' '{"type":"agent_end","yielded":true}'
+`
 	writeExecutable(t, filepath.Join(bin, "pi"), pi)
 	writeExecutable(t, filepath.Join(bin, "claude"), claude)
+	writeExecutable(t, filepath.Join(bin, "codex"), codex)
+	writeExecutable(t, filepath.Join(bin, "opencode"), opencode)
+	writeExecutable(t, filepath.Join(bin, "omp"), omp)
 	writeExecutable(t, filepath.Join(bin, "fake-check"), check)
 	if err := os.Setenv("FAKE_LOG", log); err != nil {
 		t.Fatal(err)
