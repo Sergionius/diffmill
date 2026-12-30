@@ -40,6 +40,9 @@ type StdinSpec struct {
 	// OnOpen is used by a bidirectional protocol to write commands and then
 	// close stdin at its protocol-defined point. It runs in the stdin worker.
 	OnOpen func(io.WriteCloser) error
+	// OnOpenContext is the cancellation-aware form used by protocols that keep
+	// stdin open until a response arrives. The context includes watchdog causes.
+	OnOpenContext func(context.Context, io.WriteCloser) error
 }
 
 // Request contains all process parameters. Args are passed directly to
@@ -238,6 +241,13 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 		go func() {
 			defer wg.Done()
 			defer func() { _ = stdin.Close(); result.Stdin.Closed = true }()
+			if req.Stdin.OnOpenContext != nil {
+				if callbackErr := req.Stdin.OnOpenContext(watchCtx, stdin); callbackErr != nil {
+					result.Stdin.TechnicalError = fmt.Errorf("stdin callback: %w", callbackErr)
+					setStreamErr(result.Stdin.TechnicalError)
+				}
+				return
+			}
 			if req.Stdin.OnOpen != nil {
 				if callbackErr := req.Stdin.OnOpen(stdin); callbackErr != nil {
 					result.Stdin.TechnicalError = fmt.Errorf("stdin callback: %w", callbackErr)
