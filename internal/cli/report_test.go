@@ -85,6 +85,8 @@ func TestReportSafeReasonsForTerminalFailures(t *testing.T) {
 		{"fix failed", "fix failed"},
 		{"workspace changed unexpectedly", "workspace changed unexpectedly"},
 		{"workspace unavailable", "workspace unavailable"},
+		{"project configuration is not trusted: /sensitive/path", "project configuration is not trusted; review diffmill.yaml and confirm it in an interactive terminal, then retry your command"},
+		{"project configuration changed while trust was requested: secret", "project configuration changed while trust was requested"},
 		{"fatal: cannot read objects", "operation failed"},
 	} {
 		out := Report(engine.Result{State: domain.Failed, Reason: tc.reason})

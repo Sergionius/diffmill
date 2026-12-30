@@ -123,6 +123,10 @@ func safeReason(reason string) string {
 		return "workspace changed unexpectedly"
 	case strings.HasPrefix(reason, "workspace unavailable"):
 		return "workspace unavailable"
+	case strings.HasPrefix(reason, "project configuration is not trusted"):
+		return "project configuration is not trusted; review diffmill.yaml and confirm it in an interactive terminal, then retry your command"
+	case strings.HasPrefix(reason, "project configuration changed while trust was requested"):
+		return "project configuration changed while trust was requested"
 	default:
 		// Arbitrary infrastructure error text is never shown: the reason
 		// collapses to a fixed safe phrase.
