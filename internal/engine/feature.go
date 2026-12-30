@@ -117,6 +117,9 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 		return result, true
 	}
 	s.baseline = baseline
+	if strings.TrimSpace(baseline.Root) != "" {
+		s.req.Workdir = baseline.Root
+	}
 	warnings := s.req.Warnings
 	if warnings == nil {
 		warnings = io.Discard

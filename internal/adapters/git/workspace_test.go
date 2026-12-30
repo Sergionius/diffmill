@@ -149,6 +149,13 @@ func TestAdapterControlsWholeRepositoryFromNestedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("baseline from nested directory: %v", err)
 	}
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Root != canonicalDir {
+		t.Fatalf("baseline root=%q, want repository root %q", base.Root, canonicalDir)
+	}
 	if err := ws.Verify(ctx, nested, base); err != nil {
 		t.Fatalf("verify from nested directory: %v", err)
 	}

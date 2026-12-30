@@ -63,7 +63,12 @@ func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, err
 	if err != nil {
 		return engine.Baseline{}, fmt.Errorf("cannot capture index: %w", withGitOutput(err, stderr))
 	}
-	return engine.Baseline{Head: strings.TrimSpace(head), Branch: branch, Index: strings.TrimSpace(index)}, nil
+	return engine.Baseline{
+		Head:   strings.TrimSpace(head),
+		Branch: branch,
+		Index:  strings.TrimSpace(index),
+		Root:   root,
+	}, nil
 }
 
 func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baseline) error {

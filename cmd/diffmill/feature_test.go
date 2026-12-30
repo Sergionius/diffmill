@@ -25,6 +25,7 @@ type featureActors struct {
 	// reviewRequests keeps the actual incoming requests, not only the
 	// responses the test reviewer decided to produce.
 	reviewRequests []engine.ReviewRequest
+	workdirs       []string
 }
 
 // Different attempts change different files of a real repository through a
@@ -258,7 +259,11 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	if got := string(mustRead(t, filepath.Join(dir, "greeting.txt"))); got != "hello Ada!" {
 		t.Fatalf("content=%q", got)
 	}
-	if actors.plans[0].Task != "Добавить приветствие по имени" || actors.plans[0].Workdir != dir {
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actors.plans[0].Task != "Добавить приветствие по имени" || actors.plans[0].Workdir != canonicalDir {
 		t.Fatalf("bad plan request: %+v", actors.plans[0])
 	}
 	// The fix after the failed check carries the bounded check context with
@@ -365,27 +370,38 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
+			actors.workdirs = append(actors.workdirs, req.Workdir)
 			return engine.PlanResult{Plan: "Update both modules"}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
-			actors.calls = append(actors.calls, "implement")
+			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
+			actors.workdirs = append(actors.workdirs, req.Workdir)
+			version := "v2"
+			if req.Phase == engine.Fix {
+				version = "v3"
+			}
 			// Changes land in the launch directory and in a sibling of it.
-			if err := os.WriteFile(filepath.Join(dir, "svc", "api.txt"), []byte("api v2\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "svc", "api.txt"), []byte("api "+version+"\n"), 0o644); err != nil {
 				return engine.DeveloperResult{}, err
 			}
-			if err := os.WriteFile(filepath.Join(dir, "app", "ui.txt"), []byte("ui v2\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "app", "ui.txt"), []byte("ui "+version+"\n"), 0o644); err != nil {
 				return engine.DeveloperResult{}, err
 			}
 			return engine.DeveloperResult{}, nil
 		}),
 		Checker: checkerFunc(func(ctx context.Context, req engine.CheckRequest) (engine.CheckResult, error) {
 			actors.calls = append(actors.calls, "check")
+			actors.workdirs = append(actors.workdirs, req.Workdir)
 			return engine.CheckResult{ExitCode: 0}, nil
 		}),
 		Checks: []engine.CheckSpec{{Name: "smoke", Argv: []string{"true"}}},
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
+			actors.workdirs = append(actors.workdirs, req.Workdir)
 			reviewDiffs = append(reviewDiffs, req.Diff)
+			if len(reviewDiffs) == 1 {
+				return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["уточнить изменение"]}`}, nil
+			}
 			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
 	}
@@ -397,11 +413,23 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 	if !strings.Contains(out.String(), "state: accepted") {
 		t.Fatalf("report=%q", out.String())
 	}
-	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review"; got != want {
+	if got, want := strings.Join(actors.calls, " → "), "plan → implement → check → review → fix → check → review"; got != want {
 		t.Fatalf("calls=%q, want %q", got, want)
 	}
-	if len(reviewDiffs) != 1 {
+	if len(reviewDiffs) != 2 {
 		t.Fatalf("reviews=%d", len(reviewDiffs))
+	}
+	if len(actors.workdirs) != 7 {
+		t.Fatalf("workdir calls=%v", actors.workdirs)
+	}
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, workdir := range actors.workdirs {
+		if workdir != canonicalDir {
+			t.Fatalf("stage received workdir %q, want repository root %q", workdir, canonicalDir)
+		}
 	}
 	// The change outside the original subdirectory is captured and approved.
 	for _, path := range []string{"svc/api.txt", "app/ui.txt"} {
@@ -409,10 +437,10 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 			t.Fatalf("review diff misses %s outside the launch directory: %q", path, reviewDiffs[0])
 		}
 	}
-	if got := string(mustRead(t, filepath.Join(dir, "app", "ui.txt"))); got != "ui v2\n" {
+	if got := string(mustRead(t, filepath.Join(dir, "app", "ui.txt"))); got != "ui v3\n" {
 		t.Fatalf("sibling content=%q", got)
 	}
-	if got := string(mustRead(t, filepath.Join(dir, "svc", "api.txt"))); got != "api v2\n" {
+	if got := string(mustRead(t, filepath.Join(dir, "svc", "api.txt"))); got != "api v3\n" {
 		t.Fatalf("nested content=%q", got)
 	}
 	if headAfter := string(runGitOutput(t, dir, "rev-parse", "HEAD")); headAfter != headBefore {

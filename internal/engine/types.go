@@ -81,7 +81,12 @@ type ReviewRequest struct {
 	Checks                    []CheckResult
 }
 type ReviewResult struct{ Raw string }
-type Baseline struct{ Head, Branch, Index string }
+type Baseline struct {
+	Head, Branch, Index string
+	// Root is the canonical repository root. An empty value is allowed for
+	// lightweight test Workspaces and preserves the caller-provided directory.
+	Root string
+}
 type Snapshot struct{ ID string }
 type RunRequest struct {
 	Task, Workdir string
