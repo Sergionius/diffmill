@@ -36,6 +36,18 @@ func TestImplementPromptUsesRequestFields(t *testing.T) {
 	}
 }
 
+func TestImplementContinuationPromptIncludesCurrentDiff(t *testing.T) {
+	prompt, err := Implement(engine.DeveloperRequest{
+		Task: "task", Plan: "plan", Workdir: "/repo", Diff: "", Phase: engine.Implement, ContinuePartial: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "CONTINUE_PARTIAL") || !strings.Contains(prompt, "CURRENT_DIFF") || !strings.Contains(prompt, "finish the interrupted implementation") {
+		t.Fatalf("prompt=%s", prompt)
+	}
+}
+
 func TestFixPromptCarriesOnlyCurrentCheckContext(t *testing.T) {
 	prompt, err := Fix(engine.DeveloperRequest{
 		Task: "fix check", Plan: "implement change", Workdir: "/repo", Diff: "full diff", Phase: engine.Fix, Attempt: 2,

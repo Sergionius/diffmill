@@ -45,6 +45,8 @@ func Implement(req engine.DeveloperRequest) (string, error) {
 		field("PLAN", req.Plan),
 		field("WORKDIR", req.Workdir),
 		field("PLANNED_OUTPUTS", renderOutputs(req.Outputs)),
+		field("CONTINUE_PARTIAL", strconv.FormatBool(req.ContinuePartial)),
+		field("CURRENT_DIFF", req.Diff),
 	), nil
 }
 
@@ -71,6 +73,7 @@ func Fix(req engine.DeveloperRequest) (string, error) {
 		field("ATTEMPT", strconv.Itoa(req.Attempt)),
 		field("PLANNED_OUTPUTS", renderOutputs(req.Outputs)),
 		field("FIX_CONTEXT", context),
+		field("CONTINUE_PARTIAL", strconv.FormatBool(req.ContinuePartial)),
 	), nil
 }
 
@@ -114,8 +117,10 @@ func validateDeveloper(req engine.DeveloperRequest, phase engine.DevelopmentPhas
 		return fmt.Errorf("developer phase must be %q", phase)
 	}
 	if phase == engine.Fix {
-		if err := require("diff", req.Diff); err != nil {
-			return err
+		if !req.ContinuePartial {
+			if err := require("diff", req.Diff); err != nil {
+				return err
+			}
 		}
 		if req.Attempt < 1 {
 			return fmt.Errorf("fix attempt must be positive")

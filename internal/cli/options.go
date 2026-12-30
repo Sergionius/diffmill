@@ -31,14 +31,15 @@ const (
 
 // Options contains the validated, provider-independent configuration of a run.
 type Options struct {
-	Command   string
-	RunID     engine.RunID
-	Attempt   int
-	Task      string
-	Planner   Provider
-	Developer Provider
-	Reviewer  Provider
-	Checks    []engine.CheckSpec
+	Command         string
+	RunID           engine.RunID
+	Attempt         int
+	ContinuePartial bool
+	Task            string
+	Planner         Provider
+	Developer       Provider
+	Reviewer        Provider
+	Checks          []engine.CheckSpec
 }
 
 // ParseOptions validates CLI arguments without starting an executor or running
@@ -56,6 +57,13 @@ func ParseOptions(args []string) (Options, error) {
 			return Options{}, fmt.Errorf("invalid run ID")
 		}
 		for i := 2; i < len(args); i++ {
+			if args[i] == "--continue-partial" {
+				if opts.ContinuePartial {
+					return Options{}, fmt.Errorf("duplicate --continue-partial")
+				}
+				opts.ContinuePartial = true
+				continue
+			}
 			if args[i] != "--check" || i+1 >= len(args) {
 				return Options{}, fmt.Errorf("expected --check <command>")
 			}

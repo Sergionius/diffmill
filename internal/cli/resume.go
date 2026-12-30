@@ -26,6 +26,7 @@ func runResume(ctx context.Context, options Options, workdir string, out, errOut
 	result := engine.Resume(ctx, engine.RunRequest{
 		Task: deps.RunConfig.Task, Workdir: workdir, RunID: options.RunID,
 		Policy: domain.WithMaxFixes(deps.RunConfig.MaxFixes), Warnings: errOut,
+		ContinuePartial: options.ContinuePartial,
 	}, deps)
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)

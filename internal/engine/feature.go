@@ -30,6 +30,8 @@ type runState struct {
 	implementInvocation InvocationID
 	fixInvocation       InvocationID
 	loadedCheckpoint    *Checkpoint
+	partial             *StageHistoryEntry
+	partialVersion      int
 	resumed             bool
 	confirmedChecks     []PersistedCheckResult
 	publishAttempt      bool
@@ -52,14 +54,20 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 	if fail, done := state.prepare(ctx); done {
 		return fail
 	}
-	if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan {
-		if fail, done := state.planStage(ctx); done {
+	if state.partial != nil {
+		if fail, done := state.continuePartial(ctx); done {
 			return fail
 		}
-	}
-	if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionImplement {
-		if fail, done := state.implementStage(ctx); done {
-			return fail
+	} else {
+		if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan {
+			if fail, done := state.planStage(ctx); done {
+				return fail
+			}
+		}
+		if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionImplement {
+			if fail, done := state.implementStage(ctx); done {
+				return fail
+			}
 		}
 	}
 	if state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionFinalAccept {
@@ -211,13 +219,28 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 		if history, historyErr := s.deps.Persistence.History(ctx, s.req.RunID); historyErr == nil && len(history) > 0 {
 			last := history[len(history)-1]
 			if last.Status == InvocationStarted && (last.Kind == StageImplement || last.Kind == StageFix) {
-				return Result{State: domain.Failed, Reason: "partial writing stage requires explicit continuation"}, true
+				if !s.req.ContinuePartial {
+					if s.req.Warnings != nil {
+						fmt.Fprintf(s.req.Warnings, "warning: run %s may contain partial work from %s attempt %d; no changes were made by Developer\n", s.req.RunID, last.Kind, last.Attempt)
+						fmt.Fprintln(s.req.Warnings, "resume again with --continue-partial after reviewing the working copy")
+					}
+					return Result{State: domain.Failed, Reason: fmt.Sprintf("partial %s attempt %d requires --continue-partial", last.Kind, last.Attempt)}, true
+				}
+				s.partial = &last
+				for _, entry := range history {
+					if entry.Kind == last.Kind && entry.Attempt == last.Attempt {
+						s.partialVersion++
+					}
+				}
 			}
 		}
 		if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
 			return terminalError(ctx, err, "workspace changed unexpectedly"), true
 		}
-		if s.loadedCheckpoint != nil && s.expected.ID != "" {
+		if s.req.ContinuePartial && s.partial == nil {
+			return Result{State: domain.Failed, Reason: "--continue-partial requires an unfinished implement or fix stage"}, true
+		}
+		if s.loadedCheckpoint != nil && s.expected.ID != "" && s.partial == nil {
 			actual, snapshotErr := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
 			if snapshotErr != nil && s.deps.Persistence != nil {
 				if artifacts, ok := s.deps.Persistence.(ResumeArtifactStore); ok {
@@ -361,6 +384,84 @@ func (s *runState) implementStage(ctx context.Context) (Result, bool) {
 		s.history[len(s.history)-1].Failed = true
 		return result, true
 	}
+	return Result{}, false
+}
+
+// continuePartial records the current working copy as an immutable version of
+// the interrupted writing attempt, then starts the same provider phase in a
+// fresh process. The logical attempt and fix budget are deliberately reused.
+func (s *runState) continuePartial(ctx context.Context) (Result, bool) {
+	if s.partial == nil || s.deps.Persistence == nil {
+		return Result{State: domain.Failed, Reason: "partial continuation is unavailable"}, true
+	}
+	if err := s.deps.Workspace.Verify(ctx, s.req.Workdir, s.baseline); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	partial, err := s.deps.Workspace.Snapshot(ctx, s.req.Workdir, s.baseline)
+	if err != nil {
+		return terminalError(ctx, err, "snapshot failed"), true
+	}
+	comparison, err := s.deps.Workspace.Diff(ctx, s.req.Workdir, s.baseline, partial)
+	if err != nil {
+		return terminalError(ctx, err, "diff failed"), true
+	}
+	for _, path := range comparison.ChangedPaths {
+		if outputKind(s.outputs, path) == LocalMaterial {
+			return terminalError(ctx, ErrLocalOutput, "invalid plan outputs"), true
+		}
+	}
+	s.expected, s.paths = partial, append([]string(nil), comparison.ChangedPaths...)
+	s.fixes = int(s.partial.Fix)
+	s.history = append(s.history, StageRecord{Stage: string(s.partial.Kind), Attempt: int(s.partial.Attempt), Snapshot: partial.ID})
+	p := s.persistent()
+	if durable, ok := p.store.(DurableSnapshotStore); ok {
+		previous := Snapshot{}
+		if s.loadedCheckpoint != nil {
+			previous = s.loadedCheckpoint.CurrentSnapshot
+		}
+		artifact := AttemptArtifact{Snapshot: partial, Baseline: s.baseline, Previous: previous, ChangedPaths: append([]string(nil), comparison.ChangedPaths...), Patch: []byte(comparison.Diff)}
+		if err := durable.SaveAttemptVersion(ctx, p.runID, s.partial.Attempt, s.partialVersion, artifact); err != nil {
+			return persistenceFailure(ctx, err), true
+		}
+	}
+	if err := stableStage(ctx, s.req.Workdir, s.baseline, partial, s.deps.Workspace); err != nil {
+		return terminalError(ctx, err, "workspace changed unexpectedly"), true
+	}
+	kind := s.partial.Kind
+	fixContext := (*FixContext)(nil)
+	if kind == StageFix {
+		if s.loadedCheckpoint == nil || s.loadedCheckpoint.FixContext == nil {
+			return Result{State: domain.Failed, Reason: "partial fix context is missing"}, true
+		}
+		fixContext = &FixContext{}
+		if failure := s.loadedCheckpoint.FixContext.Check; failure != nil {
+			if failure.CheckIndex < 0 || failure.CheckIndex >= len(s.deps.Checks) {
+				return Result{State: domain.Failed, Reason: "partial fix check context is invalid"}, true
+			}
+			fixContext.Check = &CheckFailure{Argv: append([]string(nil), s.deps.Checks[failure.CheckIndex].Argv...), ExitCode: failure.ExitCode, Diagnostics: failure.Diagnostics}
+		} else {
+			fixContext.Findings = append([]string(nil), s.loadedCheckpoint.FixContext.Findings...)
+		}
+	}
+	invocation, err := p.begin(ctx, kind, s.partial.Attempt, s.partial.Fix)
+	if err != nil {
+		return persistenceFailure(ctx, err), true
+	}
+	if kind == StageImplement {
+		s.implementInvocation = invocation
+	} else {
+		s.fixInvocation = invocation
+	}
+	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: DevelopmentPhase(kind), Attempt: int(s.partial.Fix), FixContext: fixContext, ContinuePartial: true}
+	if _, err := s.deps.Developer.Develop(ctx, request); err != nil {
+		s.history[len(s.history)-1].Failed = true
+		return terminalError(ctx, err, "partial continuation failed"), true
+	}
+	if result, done := contextResult(ctx); done {
+		s.history[len(s.history)-1].Failed = true
+		return result, true
+	}
+	s.partial = nil
 	return Result{}, false
 }
 

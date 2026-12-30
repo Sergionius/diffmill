@@ -6,6 +6,19 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
+func TestParseResumeAllowsContinuePartial(t *testing.T) {
+	opts, err := ParseOptions([]string{"resume", "run-1", "--continue-partial", "--check", "go test ./..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.ContinuePartial || len(opts.Checks) != 1 {
+		t.Fatalf("options=%+v", opts)
+	}
+	if _, err := ParseOptions([]string{"resume", "run-1", "--continue-partial", "--continue-partial"}); err == nil {
+		t.Fatal("duplicate continuation flag accepted")
+	}
+}
+
 func TestParseResumePreservesCheckArgv(t *testing.T) {
 	opts, err := ParseOptions([]string{"resume", "run-1", "--check", `go test "./pkg with space"`})
 	if err != nil {

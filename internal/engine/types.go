@@ -75,6 +75,9 @@ type DeveloperRequest struct {
 	Outputs                   []PlannedOutput
 	Phase                     DevelopmentPhase
 	Attempt                   int
+	// ContinuePartial tells the existing Implement or Fix provider process
+	// that this is an explicit continuation of an interrupted invocation.
+	ContinuePartial bool
 	// FixContext is the single reason channel for a fix attempt: either the
 	// bounded failure of a check command or the current review findings —
 	// never both at once. There is no separate textual reason field that
@@ -172,6 +175,9 @@ type RunRequest struct {
 	// OnRunCreated is called immediately after the durable run record is
 	// committed and before any external executor is invoked.
 	OnRunCreated func(RunID)
+	// ContinuePartial explicitly permits resuming an interrupted implement or
+	// fix invocation. It never bypasses the normal resume integrity checks.
+	ContinuePartial bool
 }
 type StageRecord struct {
 	Stage   string
