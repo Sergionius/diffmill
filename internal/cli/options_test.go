@@ -15,8 +15,8 @@ func TestParseOptionsDefaults(t *testing.T) {
 	if opts.Task != "добавить email" || opts.Planner != ProviderPi || opts.Developer != ProviderPi || opts.Reviewer != ProviderClaude {
 		t.Fatalf("options = %+v", opts)
 	}
-	if len(opts.Checks) != 0 {
-		t.Fatalf("checks = %+v", opts.Checks)
+	if len(opts.Checks) != 0 || opts.PlannerSet || opts.DeveloperSet || opts.ReviewerSet {
+		t.Fatalf("defaults = %+v", opts)
 	}
 }
 
@@ -30,6 +30,22 @@ func TestParseOptionsAllowsIndependentProviders(t *testing.T) {
 	}
 	if got := []Provider{opts.Planner, opts.Developer, opts.Reviewer}; !reflect.DeepEqual(got, []Provider{ProviderCodex, ProviderOMP, ProviderOpenCode}) {
 		t.Fatalf("providers = %v", got)
+	}
+}
+
+func TestParseOptionsModelsAndExplicitProviders(t *testing.T) {
+	opts, err := ParseOptions([]string{"run", "feature", "task", "--developer", "codex", "--developer-model", "gpt-5.2", "--reviewer-model", "claude-opus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.DeveloperSet || opts.PlannerSet || opts.DeveloperModel == nil || *opts.DeveloperModel != "gpt-5.2" || opts.ReviewerModel == nil {
+		t.Fatalf("options = %+v", opts)
+	}
+	if _, err := ParseOptions([]string{"run", "feature", "task", "--planner-model", "bad model"}); err == nil {
+		t.Fatal("whitespace model accepted")
+	}
+	if _, err := ParseOptions([]string{"run", "feature", "task", "--planner-model", "pi/x", "--planner-model", "pi/y"}); err == nil {
+		t.Fatal("duplicate model accepted")
 	}
 }
 

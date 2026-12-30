@@ -6,11 +6,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Sergionius/diffmill/internal/config"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
-// Provider identifies the CLI used for one workflow role.
-type Provider string
+// Provider identifies the CLI used for one workflow role. The canonical
+// identifiers live in config; this alias preserves the CLI API and registry.
+type Provider = config.Provider
 
 // Executor is the common provider contract used by the composition root. The
 // engine keeps its role-specific ports; this interface only groups them at the
@@ -22,11 +24,11 @@ type Executor interface {
 }
 
 const (
-	ProviderPi       Provider = "pi"
-	ProviderClaude   Provider = "claude"
-	ProviderCodex    Provider = "codex"
-	ProviderOMP      Provider = "omp"
-	ProviderOpenCode Provider = "opencode"
+	ProviderPi       = config.ProviderPi
+	ProviderClaude   = config.ProviderClaude
+	ProviderCodex    = config.ProviderCodex
+	ProviderOMP      = config.ProviderOMP
+	ProviderOpenCode = config.ProviderOpenCode
 )
 
 // Options contains the validated, provider-independent configuration of a run.
@@ -39,6 +41,12 @@ type Options struct {
 	Planner         Provider
 	Developer       Provider
 	Reviewer        Provider
+	PlannerSet      bool
+	DeveloperSet    bool
+	ReviewerSet     bool
+	PlannerModel    *string
+	DeveloperModel  *string
+	ReviewerModel   *string
 	Checks          []engine.CheckSpec
 }
 
@@ -136,11 +144,32 @@ func ParseOptions(args []string) (Options, error) {
 			}
 			switch flag {
 			case "--planner":
-				opts.Planner = provider
+				opts.Planner, opts.PlannerSet = provider, true
 			case "--developer":
-				opts.Developer = provider
+				opts.Developer, opts.DeveloperSet = provider, true
 			case "--reviewer":
-				opts.Reviewer = provider
+				opts.Reviewer, opts.ReviewerSet = provider, true
+			}
+			i++
+		case "--planner-model", "--developer-model", "--reviewer-model":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate %s", flag)
+			}
+			seen[flag] = true
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return Options{}, fmt.Errorf("missing value for %s", flag)
+			}
+			model := args[i+1]
+			if err := config.ValidateModelSyntax(model); err != nil {
+				return Options{}, fmt.Errorf("%s: %w", flag, err)
+			}
+			switch flag {
+			case "--planner-model":
+				opts.PlannerModel = &model
+			case "--developer-model":
+				opts.DeveloperModel = &model
+			case "--reviewer-model":
+				opts.ReviewerModel = &model
 			}
 			i++
 		case "--check":
@@ -161,12 +190,36 @@ func ParseOptions(args []string) (Options, error) {
 }
 
 func parseProvider(value string) (Provider, error) {
-	switch Provider(value) {
+	provider := Provider(value)
+	switch provider {
 	case ProviderPi, ProviderClaude, ProviderCodex, ProviderOMP, ProviderOpenCode:
-		return Provider(value), nil
+		return provider, nil
 	default:
 		return "", fmt.Errorf("unknown provider %q (want pi, claude, codex, omp, or opencode)", value)
 	}
+}
+
+// ConfigOverrides converts explicit CLI settings without importing cli into
+// the independent configuration resolver.
+func (o Options) ConfigOverrides() config.CLIOverrides {
+	var out config.CLIOverrides
+	if o.PlannerSet {
+		p := config.Provider(o.Planner)
+		out.Planner = &p
+	}
+	if o.DeveloperSet {
+		p := config.Provider(o.Developer)
+		out.Developer = &p
+	}
+	if o.ReviewerSet {
+		p := config.Provider(o.Reviewer)
+		out.Reviewer = &p
+	}
+	out.PlannerModel, out.DeveloperModel, out.ReviewerModel = o.PlannerModel, o.DeveloperModel, o.ReviewerModel
+	for _, c := range o.Checks {
+		out.Checks = append(out.Checks, config.Check{Name: c.Name, Argv: append([]string(nil), c.Argv...)})
+	}
+	return out
 }
 
 func parseCommandLine(input string) ([]string, error) {
