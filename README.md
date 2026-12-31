@@ -2,11 +2,11 @@
 
 A local-first software factory for coding agents.
 
-## Current state: M4
+## Current state: M5
 
-Diffmill runs a sequential, persistent `feature` workflow with independent planner, developer, and reviewer roles. M4 adds strict project configuration, explicit model selection, trusted `diffmill.yaml` files, reproducible checks, and saved effective configuration for recovery. The five supported provider CLIs are Pi (`pi`), Claude Code (`claude`), Codex CLI (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). There are no built-in model identifiers and no automatic provider or model fallback.
+Diffmill runs a sequential, persistent `feature` workflow with independent planner, developer, and reviewer roles. M5 adds explicit, per-check evidence-based acceptance: a `processor` can turn a check's complete output into a strict structured report, which Diffmill compares with a validation baseline captured before Developer runs. The five supported provider CLIs are Pi (`pi`), Claude Code (`claude`), Codex CLI (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). There are no built-in model identifiers and no automatic provider or model fallback.
 
-M1–M3 guarantees remain in force: each stage is a fresh invocation; the Engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, and bounded fixes; partial changes are preserved; run history is private and local; and `status`, `logs`, and safe `resume` never reset, stash, clean, or roll back user files. A non-empty diff with passing checks and approval is `accepted`; approval without checks is `unverified` (exit 3). Timeouts, protocol failures, invalid review, failed checks after the fix budget, and other technical failures are not accepted.
+M1–M4 guarantees remain in force: each stage is a fresh invocation; the Engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, trusted configuration, and bounded fixes; partial changes are preserved; run history is private and local; and `status`, `logs`, and safe `resume` never reset, stash, clean, or roll back user files. A non-empty diff with passing checks and approval is `accepted`; approval without checks is `unverified` (exit 3). Evidence mode can additionally produce `accepted_with_baseline` (exit 0) when only confirmed baseline issues remain. Timeouts, protocol failures, invalid review, failed checks after the fix budget, and other technical failures are not accepted.
 
 ## Quick start
 
@@ -162,6 +162,84 @@ diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 
 Run `diffmill --help` for the same supported syntax. `doctor` reports executable availability only. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
+
+## Evidence-based acceptance
+
+### Git baseline and validation baseline
+
+The **Git baseline** is the original repository identity (HEAD, branch, index/tree and root) captured before the workflow changes the working copy. It protects the repository boundary and snapshots. The **validation baseline** is separate: for every check configured with a `processor`, Diffmill runs that check before Developer, sends its complete output to the processor, validates the structured report, and stores the result immutably. Strict checks are not run merely to create a validation baseline.
+
+After each implementation or fix attempt, the same evidence-enabled check is run again and compared with its original validation baseline. Baseline capture happens after Plan and before the first Developer call. Confirmed baseline calls are not repeated by `resume`; a missing or damaged baseline is a safe failure, not an invitation to recalculate it on changed files.
+
+### Evidence checks and the processor contract
+
+Evidence mode is opt-in per project check:
+
+```yaml
+workflows:
+  feature:
+    steps:
+      - agent: planner
+      - agent: developer
+      - run: [go, test, ./...]
+        processor: [./scripts/diffmill-process]
+      - run: [go, vet, ./...]
+      - agent: reviewer
+```
+
+`run` without `processor` remains strict. `processor` is an argv array, not a shell command; it is executed directly with preserved argument boundaries. The processor runs from a private copy materialized from the original tracked Git tree. Its relative project files therefore cannot be replaced by Developer changes during this run. External interpreters and system dependencies are not copied or installed automatically, and the processor must not rely on ignored files, secrets, network setup, or mutable user dependencies.
+
+The processor receives exactly one versioned JSON document on stdin and returns exactly one versioned JSON document on stdout. Processor examples are independent of the planner, developer, and reviewer provider assignments; evidence comparison is an Engine rule, not an AI-provider feature. Version 1 input is:
+
+```json
+{"version":1,"exit_code":1,"stdout":"raw command output","stderr":"raw command diagnostics"}
+```
+
+The version 1 output is:
+
+```json
+{"version":1,"complete":true,"items":[{"id":"authentication.logout","status":"failed","issues":[{"id":"unexpected-response","fingerprint":"expected-200-received-500"}]}]}
+```
+
+`items` must be complete, non-empty, and contain unique non-empty IDs. Status is `passed`, `failed`, or `skipped`; passed and skipped items have no issues, and failed items have at least one issue. Issue IDs and fingerprints must be non-empty. The report must be valid JSON with no duplicate or unknown fields, no extra document or text, supported version, `complete: true`, and a consistent relationship with the command exit code. A non-zero command exit requires an issue; a zero exit cannot contain a failed item. Size and nesting limits also apply. Processor failures, malformed or incomplete reports, truncation, cancellation, and timeouts are technical failures and never become acceptance evidence. For example, these are invalid:
+
+```json
+{"version":1,"complete":true,"items":[]}
+```
+
+```json
+{"version":1,"complete":true,"items":[{"id":"login","status":"passed","issues":[{"id":"x","fingerprint":"y"}]}]}
+```
+
+The first is empty; the second puts an issue on a passed item. Duplicate keys, `complete: false`, an unknown version, a failed item with no issue, skipped items with issues, or trailing text are likewise rejected.
+
+Choose IDs that remain stable when output order or incidental diagnostics change. An item ID identifies the project-defined unit being checked; an issue ID identifies the issue within it; the fingerprint must normalize unstable details while retaining every material distinction. Diffmill compares `check identity + item ID + issue ID + fingerprint` deterministically, independently for each check. Equal error counts are not evidence: `A, B` becoming `A, C` is a regression even though the count is unchanged.
+
+Every actually checked item must be listed. New executed items are allowed, but an item that disappears or changes to `skipped` is `coverage_loss`, even with exit 0. A missing item is not treated as an automatically resolved issue, and deleting or renaming a previously executed item requires restoring the coverage or accepting that the result cannot be accepted.
+
+### Results and workflow order
+
+`passed` means no new issue and no lost coverage. `baseline_only` means only confirmed baseline issues remain; those issues do not spend the fix budget and are shown to Reviewer. `regression` means a new or changed issue. `coverage_loss` means a previously executed item disappeared or became skipped. Strict checks continue to use their ordinary exit-code policy. After a blocking result, Developer may fix it; every retry compares with the original baseline, not the preceding attempt. Reviewer remains independent and mandatory.
+
+If all required checks pass and review approves, no remaining baseline issues yields `accepted`. If at least one confirmed baseline issue remains, the result is `accepted_with_baseline` with exit code 0. This is not ordinary `accepted`: it explicitly records that the run was accepted without introducing new errors, while known baseline failures remain. It requires a non-empty diff, current snapshot, complete evidence, intact Git state, successful strict checks, no new issues or lost items, and independent approval.
+
+### Trust, recovery, and guarantees
+
+A project with processors requires trust for the processor commands and the source Git tree as well as the canonical project YAML. Changing that source tree can require confirmation again. Processors receive the complete check stdout and stderr, so treat them as trusted executable code; Diffmill does not sandbox malicious code or prove mathematical equivalence of program behavior. The mechanism proves no new structured errors only within the completeness and correctness of the supplied contract. It does not validate that a project processor is honest.
+
+`status` and `logs` expose only safe categories, indices, exit codes, classifications, and counts—not raw reports, argv, stdout/stderr, item names, or secrets. `resume` verifies the saved configuration, source tree, evidence version, digests, snapshot links, and confirmed operation history. If a report is damaged, a processor fails, or source evidence is missing, the run fails safely and does not spend fix budget or silently form a new baseline. The same rules apply after `resume`.
+
+Example safe output:
+
+```text
+stage: baseline
+  command=#1 executed=100 issues=3
+stage: check
+  command=#1 result=baseline_only exit=1 executed=100 existing=2 resolved=1 new=0 missing=0
+state: accepted_with_baseline
+```
+
+The `accepted_with_baseline` state is also preserved by `status` and `logs`; `resume` continues only the unconfirmed operation and keeps the original baseline.
 
 ## Architecture and M5 boundary
 

@@ -28,12 +28,12 @@ func TestCLI(t *testing.T) {
 	}
 }
 
-func TestHelpDocumentsM4Options(t *testing.T) {
+func TestHelpDocumentsM5Options(t *testing.T) {
 	var out, stderr bytes.Buffer
 	if code := run([]string{"--help"}, &out, &stderr); code != 0 {
 		t.Fatalf("help code=%d stderr=%q", code, stderr.String())
 	}
-	for _, want := range []string{"diffmill init", "--planner-model MODEL", "--developer-model MODEL", "--reviewer-model MODEL", "--check 'command [args...]'"} {
+	for _, want := range []string{"diffmill init", "--planner-model MODEL", "--developer-model MODEL", "--reviewer-model MODEL", "--check 'command [args...]'", "processor: [program, arg...]", "accepted_with_baseline (exit 0)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("help missing %q: %q", want, out.String())
 		}

@@ -32,7 +32,7 @@ func TestRunRejectsInvalidSyntaxBeforeDependencies(t *testing.T) {
 	}
 }
 
-func TestHelpMatchesM4CommandSyntax(t *testing.T) {
+func TestHelpMatchesM5CommandSyntax(t *testing.T) {
 	for _, want := range []string{
 		"diffmill init",
 		"diffmill run feature <task>",
@@ -46,6 +46,8 @@ func TestHelpMatchesM4CommandSyntax(t *testing.T) {
 		"diffmill logs <run-id> [--attempt N]",
 		"diffmill resume <run-id> [--continue-partial]",
 		"--check 'command [args...]'",
+		"processor: [program, arg...]",
+		"accepted_with_baseline (exit 0)",
 	} {
 		if !strings.Contains(Help, want) {
 			t.Fatalf("help missing %q: %s", want, Help)

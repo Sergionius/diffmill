@@ -29,6 +29,9 @@ workflows:
       - agent: developer
       # Add project checks between developer and reviewer, for example:
       # - run: [go, test, ./...]
+      # Evidence mode is opt-in for a specific check:
+      # - run: [go, test, ./...]
+      #   processor: [./scripts/diffmill-process]
       - agent: reviewer
 
     max_fixes: 2

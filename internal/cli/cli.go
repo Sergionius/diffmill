@@ -129,9 +129,13 @@ Usage:
 Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured
 in global/project YAML or explicitly with the role model flags.
 Configuration priority: defaults, global config, trusted project diffmill.yaml,
-then explicit run flags. Project checks precede repeated --check values.
+then explicit run flags. Project checks precede repeated --check values. Add an
+optional processor: [program, arg...] to a project run step to enable strict,
+versioned evidence comparison for that check; checks without it remain strict.
 Providers are selected independently; checks execute directly from the Git root,
 without shell interpretation. Run diffmill init to create the project template.
+Evidence acceptance may report accepted_with_baseline (exit 0) when only confirmed
+pre-existing issues remain.
 `
 
 func doctor(out io.Writer) {

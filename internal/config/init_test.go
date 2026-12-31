@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -20,6 +21,9 @@ func TestCreateProjectConfigAndRepeat(t *testing.T) {
 	}
 	if _, err := DecodeProject(data); err != nil {
 		t.Fatalf("template: %v", err)
+	}
+	if !strings.Contains(string(data), "processor: [./scripts/diffmill-process]") {
+		t.Fatal("template missing commented processor example")
 	}
 	if _, err := CreateProjectConfig(root); err == nil {
 		t.Fatal("repeat init succeeded")
