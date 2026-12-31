@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,17 @@ import (
 
 	"github.com/Sergionius/diffmill/internal/domain"
 )
+
+// diagnostic is reserved for messages built only from schema fields and fixed reasons.
+type diagnostic struct{ error }
+
+func Diagnostic(err error) (string, bool) {
+	var d diagnostic
+	if errors.As(err, &d) {
+		return d.Error(), true
+	}
+	return "", false
+}
 
 // Provider identifies one of the supported external CLIs. It is intentionally
 // defined in config so every configuration source uses the same vocabulary.
@@ -83,13 +95,13 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 			setting.Model = *model
 		}
 		if err := validateProvider(setting.Provider); err != nil {
-			return EffectiveConfig{}, fmt.Errorf("%s: %w", role, err)
+			return EffectiveConfig{}, diagnostic{fmt.Errorf("%s: unsupported provider", role)}
 		}
 		if setting.Model == "" {
 			return EffectiveConfig{}, fmt.Errorf("%s model is required; configure %s.model or use --%s-model", role, role, role)
 		}
 		if err := validateModel(setting.Provider, setting.Model); err != nil {
-			return EffectiveConfig{}, fmt.Errorf("%s model: %w", role, err)
+			return EffectiveConfig{}, diagnostic{fmt.Errorf("%s model: %w", role, err)}
 		}
 		switch role {
 		case Planner:
@@ -185,8 +197,11 @@ func validateModel(provider Provider, model string) error {
 	if err := ValidateModelSyntax(model); err != nil {
 		return err
 	}
-	if (provider == ProviderPi || provider == ProviderOMP || provider == ProviderOpenCode) && !strings.Contains(model, "/") {
-		return fmt.Errorf("must use provider/model format")
+	if provider == ProviderPi || provider == ProviderOMP || provider == ProviderOpenCode {
+		name, id, ok := strings.Cut(model, "/")
+		if !ok || name == "" || id == "" || strings.Contains(model, "//") || strings.HasSuffix(id, "/") || strings.ContainsAny(model, "*?[]") {
+			return fmt.Errorf("must use provider/model format with an explicit model ID")
+		}
 	}
 	return nil
 }

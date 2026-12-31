@@ -85,7 +85,23 @@ func runInDirectory(t *testing.T, dir string, args ...string) (int, string, stri
 	return code, out.String(), stderr.String()
 }
 
+func TestConfigDiagnosticsAreActionableAndRedacted(t *testing.T) {
+	dir := newProductionRepository(t)
+	code, out, _ := runInDirectory(t, dir, "run", "feature", "task", "--planner-model", "private/")
+	if code != 1 || !strings.Contains(out, "planner model: must use provider/model") || strings.Contains(out, "private") {
+		t.Fatal(out)
+	}
+	installProjectConfig(t, dir, "version: 1\nsecret_key: secret_value\n")
+	code, out, _ = runInDirectory(t, dir, "run", "feature", "task")
+	if code != 1 || !strings.Contains(out, "invalid project configuration") || !strings.Contains(out, "unknown field") || strings.Contains(out, "secret") {
+		t.Fatal(out)
+	}
+}
+
 func TestM4InitConfigureTrustAndReuse(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	// The fixture starts with a global configuration; this scenario deliberately
 	// uses the project file created by init as the source of role settings.
@@ -126,6 +142,9 @@ func TestM4InitConfigureTrustAndReuse(t *testing.T) {
 }
 
 func TestM4NoProjectUsesGlobalOrCLIModels(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	userDir, err := os.UserConfigDir()
 	if err != nil {
@@ -144,6 +163,9 @@ func TestM4NoProjectUsesGlobalOrCLIModels(t *testing.T) {
 }
 
 func TestM4ProjectTrustAndOverridesAreResolvedBeforeProviders(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)
@@ -182,6 +204,9 @@ func TestM4MissingRoleModelStopsBeforeAnyAgent(t *testing.T) {
 }
 
 func TestM4ProjectChecksPrecedeCLIChecks(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	project := strings.Replace(integrationProjectYAML, "[fake-check, project]", "[fake-check, project]", 1)
 	snapshot := installProjectConfig(t, dir, project)

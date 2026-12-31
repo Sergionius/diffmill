@@ -137,8 +137,14 @@ func (t *processTree) signalKnown(includeGroup, waitGrace bool) error {
 	}
 	t.mu.Unlock()
 	if waitGrace {
-		timer := time.NewTimer(t.grace)
-		<-timer.C
+		deadline := time.Now().Add(t.grace)
+		for t.hasTargets(includeGroup) {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			time.Sleep(min(remaining, treePollInterval))
+		}
 	}
 	t.mu.Lock()
 	if includeGroup && !t.leaderExited && t.pgid > 0 {
@@ -158,6 +164,24 @@ func (t *processTree) signalKnown(includeGroup, waitGrace bool) error {
 	return stopErr
 }
 
+// Only ESRCH proves absence. A detached child may outlive the original group.
+func (t *processTree) hasTargets(includeGroup bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if includeGroup && !t.leaderExited && t.pgid > 0 && !errors.Is(syscall.Kill(-t.pgid, 0), syscall.ESRCH) {
+		return true
+	}
+	for pid := range t.known {
+		if pid == t.leader && t.leaderExited {
+			continue
+		}
+		if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *processTree) knownSnapshot() []processIdentity {
 	out := make([]processIdentity, 0, len(t.known))
 	for _, p := range t.known {
@@ -173,7 +197,7 @@ func (t *processTree) stopProcessesOnce() error {
 		<-t.done
 		// Normal short-lived commands leave no process group. Do not spend
 		// a full termination grace period on every successful invocation.
-		if len(t.known) == 1 && t.pgid > 0 && errors.Is(syscall.Kill(-t.pgid, 0), syscall.ESRCH) {
+		if !t.hasTargets(true) {
 			return
 		}
 		err = t.stopProcesses(true)

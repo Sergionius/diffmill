@@ -41,7 +41,11 @@ func loadProjectConfiguration(userConfigDir, root string) (*projectConfiguration
 }
 
 func trustInput(in *os.File, out io.Writer) cli.TrustIO {
-	interactive := in != nil && (isatty.IsTerminal(in.Fd()) || isatty.IsCygwinTerminal(in.Fd()))
+	output, _ := out.(*os.File)
+	terminal := func(f *os.File) bool {
+		return f != nil && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
+	}
+	interactive := terminal(in) && terminal(output)
 	return cli.TrustIO{In: in, Out: out, Interactive: interactive}
 }
 

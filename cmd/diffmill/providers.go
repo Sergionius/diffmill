@@ -56,45 +56,41 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 	if err != nil {
 		return config.EffectiveConfig{}, nil, fmt.Errorf("determine user config directory: %w", err)
 	}
-	paths, err := config.NewPaths(userDir, root)
-	if err != nil {
-		return config.EffectiveConfig{}, nil, err
-	}
-	var global *config.GlobalConfig
-	globalSnapshot, readErr := config.ReadSnapshot(paths.GlobalFile())
-	if readErr == nil {
-		doc, decodeErr := config.DecodeGlobal(globalSnapshot.Bytes)
-		if decodeErr != nil {
-			return config.EffectiveConfig{}, nil, decodeErr
-		}
-		global = &doc
-	} else if !errors.Is(readErr, config.ErrConfigNotFound) {
-		return config.EffectiveConfig{}, nil, readErr
-	}
 	project, err := loadProjectConfiguration(userDir, root)
 	if err != nil {
 		return config.EffectiveConfig{}, nil, err
 	}
+	var resolved config.EffectiveConfig
 	if saved != nil {
 		if saved.ProjectConfigPresent != (project != nil) || (project != nil && project.Snapshot.Hash() != saved.ProjectConfigSHA256) {
 			return config.EffectiveConfig{}, nil, errors.New("project configuration changed since the original run")
 		}
-		if project != nil {
-			details := trustDetails(saved, project)
-			if err := ensureProjectTrust(ctx, project, os.Stdin, os.Stdout, details); err != nil {
-				return config.EffectiveConfig{}, nil, err
-			}
-		}
-		return config.EffectiveConfig{
+		resolved = config.EffectiveConfig{
 			Planner:   config.RoleSettings{Provider: config.Provider(saved.Planner), Model: saved.PlannerModel},
 			Developer: config.RoleSettings{Provider: config.Provider(saved.Developer), Model: saved.DeveloperModel},
 			Reviewer:  config.RoleSettings{Provider: config.Provider(saved.Reviewer), Model: saved.ReviewerModel},
 			MaxFixes:  saved.MaxFixes, StepTimeout: saved.StepTimeout,
-		}, project, nil
-	}
-	resolved, err := config.Resolve(config.ResolveInput{Global: global, Project: projectDocument(project), CLI: options.ConfigOverrides()})
-	if err != nil {
-		return config.EffectiveConfig{}, nil, err
+		}
+	} else {
+		paths, err := config.NewPaths(userDir, root)
+		if err != nil {
+			return config.EffectiveConfig{}, nil, err
+		}
+		var global *config.GlobalConfig
+		snapshot, err := config.ReadSnapshot(paths.GlobalFile())
+		if err == nil {
+			doc, err := config.DecodeGlobal(snapshot.Bytes)
+			if err != nil {
+				return config.EffectiveConfig{}, nil, err
+			}
+			global = &doc
+		} else if !errors.Is(err, config.ErrConfigNotFound) {
+			return config.EffectiveConfig{}, nil, err
+		}
+		resolved, err = config.Resolve(config.ResolveInput{Global: global, Project: projectDocument(project), CLI: options.ConfigOverrides()})
+		if err != nil {
+			return config.EffectiveConfig{}, nil, err
+		}
 	}
 	if project != nil {
 		if err := ensureProjectTrust(ctx, project, os.Stdin, os.Stdout, trustDetailsForResolved(resolved, project)); err != nil {
@@ -114,20 +110,9 @@ func projectDocument(p *projectConfiguration) *config.ProjectConfig {
 func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) cli.TrustDetails {
 	return cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), Agents: []cli.TrustAgent{
 		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model}, {Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model}, {Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model},
-	}, Checks: checkArgvs(e.Checks)}
+	}, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
 }
-func trustDetails(saved *engine.RunConfig, p *projectConfiguration) cli.TrustDetails {
-	return cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), Agents: []cli.TrustAgent{
-		{Role: "planner", Engine: saved.Planner, Model: saved.PlannerModel}, {Role: "developer", Engine: saved.Developer, Model: saved.DeveloperModel}, {Role: "reviewer", Engine: saved.Reviewer, Model: saved.ReviewerModel},
-	}, Checks: checkArgvsFromProject(p.Document)}
-}
-func checkArgvs(checks []config.Check) [][]string {
-	out := make([][]string, len(checks))
-	for i := range checks {
-		out[i] = append([]string(nil), checks[i].Argv...)
-	}
-	return out
-}
+
 func checkArgvsFromProject(p config.ProjectConfig) [][]string {
 	var out [][]string
 	for _, s := range p.Workflows.Feature.Steps {

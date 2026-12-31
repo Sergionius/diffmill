@@ -15,7 +15,7 @@ var errTooLarge = errors.New("configuration exceeds the size limit")
 func DecodeGlobal(data []byte) (GlobalConfig, error) {
 	var out GlobalConfig
 	if err := decode(data, "global", func(root *yaml.Node) error { return validateGlobal(root) }, &out); err != nil {
-		return GlobalConfig{}, err
+		return GlobalConfig{}, diagnostic{err}
 	}
 	return out, nil
 }
@@ -24,7 +24,7 @@ func DecodeGlobal(data []byte) (GlobalConfig, error) {
 func DecodeProject(data []byte) (ProjectConfig, error) {
 	var out ProjectConfig
 	if err := decode(data, "project", func(root *yaml.Node) error { return validateProject(root) }, &out); err != nil {
-		return ProjectConfig{}, err
+		return ProjectConfig{}, diagnostic{err}
 	}
 	return out, nil
 }

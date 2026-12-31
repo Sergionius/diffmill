@@ -13,6 +13,19 @@ func project(planner, developer, reviewer string, max *int) *ProjectConfig {
 	}, Workflows: WorkflowsConfig{Feature: FeatureConfig{Steps: []Step{{Agent: "planner"}, {Agent: "developer"}, {Run: []string{"go", "test"}}, {Agent: "reviewer"}}, MaxFixes: max}}}
 }
 
+func TestQualifiedModelIDs(t *testing.T) {
+	for _, provider := range []Provider{ProviderPi, ProviderOMP, ProviderOpenCode} {
+		for _, model := range []string{"/", "p/", "/id", "p//id", "p/id/", "p/*", "p/model?"} {
+			if ValidateModel(provider, model) == nil {
+				t.Errorf("%s accepted %q", provider, model)
+			}
+		}
+		if err := ValidateModel(provider, "p/org/model"); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestResolvePriorityPerRole(t *testing.T) {
 	global := &GlobalConfig{Agents: AgentsConfig{
 		Planner:   AgentConfig{Engine: string(ProviderPi), Model: str("pi/global")},

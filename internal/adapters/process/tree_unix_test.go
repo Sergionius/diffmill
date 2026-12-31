@@ -12,6 +12,17 @@ import (
 	"time"
 )
 
+func TestCleanupTracksDetachedChildrenAfterLeaderExit(t *testing.T) {
+	tree := processTree{leader: os.Getpid(), leaderExited: true, known: map[int]processIdentity{os.Getpid(): {}}}
+	if tree.hasTargets(true) {
+		t.Fatal("an exited leader alone should not trigger a grace wait")
+	}
+	tree.known[os.Getppid()] = processIdentity{}
+	if !tree.hasTargets(true) {
+		t.Fatal("a live process outside the leader group still needs cleanup")
+	}
+}
+
 func TestRunUsesSeparateProcessGroupAndStopsDetachedDescendant(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	ctx, cancel := context.WithCancel(context.Background())

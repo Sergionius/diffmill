@@ -7,10 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sergionius/diffmill/internal/cli"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 func TestM4ResumeKeepsSavedModelsAfterGlobalChange(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
@@ -40,6 +44,13 @@ func TestM4ResumeKeepsSavedModelsAfterGlobalChange(t *testing.T) {
 	if err := os.WriteFile(global, []byte("version: 1\nagents:\n  planner: {engine: pi, model: test/changed}\n  developer: {engine: pi, model: test/changed}\n  reviewer: {engine: claude, model: test/changed}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	effective, _, err := loadRuntimeConfiguration(t.Context(), dir, cli.Options{Command: "resume"}, &before)
+	if err != nil || effective.Planner.Model != before.PlannerModel || effective.Developer.Model != before.DeveloperModel || effective.Reviewer.Model != before.ReviewerModel {
+		t.Fatalf("global overrides affected resume: %+v, %v", effective, err)
+	}
+	if err := os.WriteFile(global, []byte("version: [broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(dir)
 	if out := workflowCLI(t, 0, "resume", id, "--check", "fake-check first", "--check", "fake-check second"); !strings.Contains(out, "state: accepted") {
 		t.Fatal(out)
@@ -56,6 +67,9 @@ func TestM4ResumeKeepsSavedModelsAfterGlobalChange(t *testing.T) {
 }
 
 func TestM4ResumeRejectsChangedProjectConfiguration(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)

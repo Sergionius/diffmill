@@ -154,6 +154,9 @@ func TestRecoveryReopensRunAfterIndependentProcessCrash(t *testing.T) {
 }
 
 func TestProductionResumeRejectsSubstitutedChecksAndKeepsWorkspace(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)

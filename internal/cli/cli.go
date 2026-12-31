@@ -73,7 +73,11 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	deps, cleanup, err := factory(ctx, workdir, options)
 	if err != nil {
 		fmt.Fprintln(out, "state: failed")
-		fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
+		reason, ok := config.Diagnostic(err)
+		if !ok {
+			reason = safeReason(err.Error())
+		}
+		fmt.Fprintln(out, "reason: "+reason)
 		return 1
 	}
 	if cleanup == nil {

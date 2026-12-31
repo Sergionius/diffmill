@@ -13,6 +13,9 @@ import (
 // These tests exercise the production composition root with local protocol
 // doubles. They never resolve or contact an installed provider.
 func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
+	if os.Getenv("DIFFMILL_TEST_CASE") == "" {
+		t.Parallel()
+	}
 	for _, tc := range []struct {
 		name                         string
 		planner, developer, reviewer string
@@ -26,6 +29,9 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 		{"all-five", "codex", "omp", "opencode", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if isolated(t) {
+				return
+			}
 			dir := newProductionRepository(t)
 			bin, log := newProviderDoubles(t, "accept")
 			withPath(t, bin)
@@ -66,6 +72,9 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 }
 
 func TestProductionFailedPiReviewCannotApprove(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "broken-review")
 	withPath(t, bin)
@@ -78,6 +87,9 @@ func TestProductionFailedPiReviewCannotApprove(t *testing.T) {
 }
 
 func TestProductionProviderDoublesUseFreshCalls(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)
@@ -100,6 +112,9 @@ func TestProductionProviderDoublesUseFreshCalls(t *testing.T) {
 }
 
 func TestProductionRejectsIgnoredTrackedOutputBeforeWriting(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("docs/\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -134,6 +149,9 @@ func TestProductionRejectsIgnoredTrackedOutputBeforeWriting(t *testing.T) {
 }
 
 func TestProductionAllowsIgnoredLocalMaterialWithoutAcceptingItAsDiff(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("docs/\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -169,6 +187,9 @@ func TestProductionAllowsIgnoredLocalMaterialWithoutAcceptingItAsDiff(t *testing
 }
 
 func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "budget")
 	withPath(t, bin)
@@ -200,6 +221,9 @@ func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
 }
 
 func TestProductionPersistentLifecycleAndActiveLock(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
@@ -227,6 +251,9 @@ func TestProductionPersistentLifecycleAndActiveLock(t *testing.T) {
 }
 
 func TestProductionUnverifiedAndNestedWorkdir(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
@@ -352,6 +379,7 @@ func newProductionRepository(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	userConfig, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)

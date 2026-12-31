@@ -34,6 +34,7 @@ type featureActors struct {
 // while the first review and the fix context can only describe the first
 // attempt.
 func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	actors := &featureActors{}
 	deps := cli.Dependencies{
@@ -120,6 +121,7 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 // already performed changes still reported, without a new review and
 // without any further attempt.
 func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	actors := &featureActors{}
 	deps := cli.Dependencies{
@@ -192,6 +194,7 @@ func changedLine(report string) string {
 }
 
 func TestFeatureFixesThenApproves(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	actors := &featureActors{}
 	deps := cli.Dependencies{
@@ -335,6 +338,9 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 }
 
 func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newFeatureRepository(t)
 	for _, rel := range []string{"svc/api.txt", "svc/nested/launch.txt", "app/ui.txt"} {
 		path := filepath.Join(dir, filepath.FromSlash(rel))
@@ -459,6 +465,7 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 }
 
 func TestFeatureReviewerEditInvalidatesApprovalButIsPreserved(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	actors := &featureActors{}
 	deps := cli.Dependencies{
@@ -516,6 +523,7 @@ func TestFeatureReviewerEditInvalidatesApprovalButIsPreserved(t *testing.T) {
 }
 
 func TestFeatureRejectsPreexistingChangeInNeighboringDirectory(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	if err := os.MkdirAll(filepath.Join(dir, "svc", "nested"), 0o755); err != nil {
 		t.Fatal(err)
@@ -651,6 +659,7 @@ func mustRead(t *testing.T, path string) []byte {
 // with exit 130, keeps the partially written file, never rolls the working
 // copy back, and leaves HEAD and the real index untouched.
 func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	headBefore := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD")))
 	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
@@ -704,6 +713,7 @@ func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
 // file, ends the run as failed without any automatic re-implementation, and
 // calls no later executor. HEAD and the real index stay untouched.
 func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	headBefore := strings.TrimSpace(string(runGitOutput(t, dir, "rev-parse", "HEAD")))
 	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
@@ -760,6 +770,7 @@ func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
 // Changed paths with special characters survive a whole run against a real
 // repository and are displayed verbatim in the report.
 func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	name := "файл\nstate: accepted\x1b[31m.bin"
 	deps := cli.Dependencies{
@@ -786,6 +797,7 @@ func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
 }
 
 func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
+	t.Parallel()
 	dir := newFeatureRepository(t)
 	name := "отчёт за июль.txt"
 	deps := cli.Dependencies{

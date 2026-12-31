@@ -67,8 +67,14 @@ func workflowID(t *testing.T, out string) string {
 }
 
 func TestProductionResumeConfirmedBoundaries(t *testing.T) {
+	if os.Getenv("DIFFMILL_TEST_CASE") == "" {
+		t.Parallel()
+	}
 	for _, stop := range []string{"implement", "check", "final-acceptance"} {
 		t.Run(stop, func(t *testing.T) {
+			if isolated(t) {
+				return
+			}
 			dir := newProductionRepository(t)
 			bin, log := newProviderDoubles(t, "accept")
 			withPath(t, bin)
@@ -127,6 +133,9 @@ func TestProductionResumeConfirmedBoundaries(t *testing.T) {
 }
 
 func TestProductionResumeEmptyPartialImplementation(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)
@@ -155,6 +164,9 @@ func TestProductionResumeEmptyPartialImplementation(t *testing.T) {
 }
 
 func TestProductionResumeTwiceInterruptedFix(t *testing.T) {
+	if isolated(t) {
+		return
+	}
 	dir := newProductionRepository(t)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)

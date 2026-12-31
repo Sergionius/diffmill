@@ -146,8 +146,22 @@ func (s *stream) validate() error {
 }
 
 func checkModel(event map[string]any, expected string) error {
-	actual, ok := event["model"].(string)
-	if expected != "" && ok && actual != expected {
+	if expected == "" {
+		return nil
+	}
+	provider, id, _ := strings.Cut(expected, "/")
+	matches := func(fields map[string]any) bool {
+		if p := stringField(fields, "provider"); p != "" && p != provider {
+			return false
+		}
+		model, present := fields["model"]
+		return !present || model == expected || model == id
+	}
+	if _, present := event["model"]; present && !matches(event) {
+		return engine.ErrModelMismatch
+	}
+	message, _ := event["message"].(map[string]any)
+	if stringField(message, "role") == "assistant" && !matches(message) {
 		return engine.ErrModelMismatch
 	}
 	return nil

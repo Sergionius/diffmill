@@ -45,7 +45,14 @@ func EnsureTrusted(ctx context.Context, store config.TrustStore, snapshot config
 	if !ioSet.Interactive || ioSet.In == nil || ioSet.Out == nil {
 		return ErrProjectConfigNotTrusted
 	}
-	printTrustPrompt(ioSet.Out, details)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prompt := bufio.NewWriter(ioSet.Out)
+	printTrustPrompt(prompt, details)
+	if err := prompt.Flush(); err != nil {
+		return ErrProjectConfigNotTrusted
+	}
 	answer, err := readAnswer(ctx, ioSet.In)
 	if err != nil {
 		return err
@@ -59,6 +66,9 @@ func EnsureTrusted(ctx context.Context, store config.TrustStore, snapshot config
 	}
 	if current.Hash() != snapshot.Hash() {
 		return ErrProjectConfigChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := store.Save(details.Project, snapshot.Hash()); err != nil {
 		return fmt.Errorf("save project trust: %w", err)

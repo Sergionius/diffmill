@@ -5,7 +5,26 @@ import (
 	"testing"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
+
+func TestAssistantModelIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		message  string
+		mismatch bool
+	}{
+		{`"provider":"p","model":"m"`, false},
+		{`"model":"p/m"`, false},
+		{`"provider":"other","model":"m"`, true},
+		{`"provider":"p","model":"other"`, true},
+	} {
+		s := newStreamWithModel("id", "p/m", nil)
+		err := s.record([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop",` + tc.message + `}}`))
+		if (tc.mismatch && err != engine.ErrModelMismatch) || (!tc.mismatch && err != nil) {
+			t.Errorf("%s: %v", tc.message, err)
+		}
+	}
+}
 
 func TestStreamRequiresAcceptedSettledFinal(t *testing.T) {
 	s := newStream("abc", nil)

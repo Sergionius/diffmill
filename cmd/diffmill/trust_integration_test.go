@@ -6,10 +6,26 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/cli"
 	"github.com/Sergionius/diffmill/internal/config"
 )
+
+func TestTrustPromptUsesResolvedLimitsAndProjectChecksOnly(t *testing.T) {
+	doc, err := config.DecodeProject([]byte(integrationProjectYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := config.EffectiveConfig{MaxFixes: 4, StepTimeout: 45 * time.Second, Checks: []config.Check{{Argv: []string{"private-cli-argument"}}}}
+	d := trustDetailsForResolved(e, &projectConfiguration{Document: doc})
+	if d.MaxFixes != 4 || d.StepLimit != "45s" || len(d.Checks) != 1 || d.Checks[0][0] != "fake-check" {
+		t.Fatalf("incorrect trust details: %+v", d)
+	}
+	if trustInput(os.Stdin, io.Discard).Interactive {
+		t.Fatal("redirected output allowed")
+	}
+}
 
 func TestM4TrustIsRootAndByteSpecific(t *testing.T) {
 	contents := []byte("version: 1\n")
