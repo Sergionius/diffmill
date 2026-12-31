@@ -94,13 +94,10 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 			return config.EffectiveConfig{}, nil, err
 		}
 	}
-	if project != nil && projectHasProcessor(project.Document) {
+	if saved == nil && project != nil && projectHasProcessor(project.Document) {
 		baseline, err := (git.Workspace{}).Baseline(ctx, root)
 		if err != nil {
 			return config.EffectiveConfig{}, nil, fmt.Errorf("capture processor source tree: %w", err)
-		}
-		if saved != nil && saved.ProcessorSourceTree != "" && saved.ProcessorSourceTree != baseline.Index {
-			return config.EffectiveConfig{}, nil, errors.New("processor source tree changed since the original run")
 		}
 		resolved.ProcessorSourceTree = baseline.Index
 	}
@@ -169,7 +166,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		if err != nil {
 			return cli.Dependencies{}, nil, err
 		}
-		cfg, _, loadErr := resources.store.LoadRun(ctx, options.RunID)
+		cfg, baseline, loadErr := resources.store.LoadRun(ctx, options.RunID)
 		if loadErr != nil {
 			_ = resources.close()
 			return cli.Dependencies{}, nil, loadErr
@@ -177,6 +174,18 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		if err := engine.ValidateRunConfig(cfg); err != nil || cfg.ConfigVersion == 0 {
 			_ = resources.close()
 			return cli.Dependencies{}, nil, errors.New("resume requires an M4 run with saved models; start a new run")
+		}
+		// Implementation changes belong in the worktree. Verify the saved Git
+		// identity before using its processor source tree for project trust.
+		if cfg.EvidenceEnabled {
+			if cfg.ProcessorSourceTree != baseline.Index {
+				_ = resources.close()
+				return cli.Dependencies{}, nil, errors.New("processor source tree changed since the original run")
+			}
+			if err := (git.Workspace{}).Verify(ctx, workdir, baseline); err != nil {
+				_ = resources.close()
+				return cli.Dependencies{}, nil, fmt.Errorf("verify processor baseline: %w", err)
+			}
 		}
 		saved = &cfg
 	}

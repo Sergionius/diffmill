@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Sergionius/diffmill/internal/adapters/storage"
+	"github.com/Sergionius/diffmill/internal/cli"
 	"github.com/Sergionius/diffmill/internal/config"
+	"github.com/Sergionius/diffmill/internal/engine"
 )
 
 // TestEvidenceProcessorHelper is a local, deterministic processor executable
@@ -35,7 +39,7 @@ func TestEvidenceProcessorHelper(t *testing.T) {
 	current := strings.Contains(envelope.Stdout, "current")
 	mode := os.Getenv("DIFFMILL_EVIDENCE_MODE")
 	issue := "baseline-failure"
-	if mode == "replace" && current {
+	if (mode == "replace" && current) || (mode == "fix" && strings.Contains(envelope.Stdout, "v1")) {
 		issue = "replacement-failure"
 	}
 	report := map[string]any{
@@ -48,7 +52,11 @@ func TestEvidenceProcessorHelper(t *testing.T) {
 		}},
 	}
 	if envelope.ExitCode == 0 {
-		report["items"] = []any{map[string]any{"id": "fixture.check", "status": "passed", "issues": []any{}}}
+		items := []any{map[string]any{"id": "fixture.check", "status": "passed", "issues": []any{}}}
+		if mode == "coverage-loss" && !current {
+			items = append(items, map[string]any{"id": "fixture.missing", "status": "passed", "issues": []any{}})
+		}
+		report["items"] = items
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 		os.Exit(2)
@@ -89,15 +97,24 @@ n=0
 if [ -f "`+countFile+`" ]; then n=$(cat "`+countFile+`"); fi
 n=$((n+1))
 printf '%s' "$n" > "`+countFile+`"
-if [ "$n" -eq 1 ]; then printf 'baseline\n'; exit 1; fi
-printf 'current\n'
-if [ "$DIFFMILL_EVIDENCE_MODE" = "resolve" ]; then exit 0; fi
+if [ "$n" -eq 1 ]; then
+  printf 'baseline\n'
+else
+  printf 'current\n'
+  if [ "$DIFFMILL_EVIDENCE_MODE" = "fix" ]; then cat greeting.txt; fi
+  if [ "$DIFFMILL_EVIDENCE_MODE" = "resolve" ]; then exit 0; fi
+fi
+if [ "$DIFFMILL_EVIDENCE_MODE" = "coverage-loss" ]; then exit 0; fi
 exit 1
 `)
 	t.Setenv("DIFFMILL_EVIDENCE_HELPER", "1")
 	t.Setenv("DIFFMILL_EVIDENCE_MODE", mode)
 	t.Setenv("DIFFMILL_EVIDENCE_MARKER", log+".processor")
 	contents := evidenceProjectYAML(t, os.Args[0], maxFixes)
+	if mode == "fix" {
+		// The Claude double writes a different greeting on Fix.
+		contents = strings.Replace(contents, "developer: {engine: pi", "developer: {engine: claude", 1)
+	}
 	snapshot := installProjectConfig(t, dir, contents)
 	commitProjectConfig(t, dir)
 	cmd := exec.Command("git", "write-tree")
@@ -143,6 +160,95 @@ func runEvidenceProduction(t *testing.T, dir string) (int, string, string) {
 	return code, out.String(), stderr.String()
 }
 
+func TestEvidenceCrashHelper(t *testing.T) {
+	if os.Getenv("DIFFMILL_TEST_STOP") != string(engine.ActionReview) {
+		return
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := cli.RunWithFactory(t.Context(), []string{"run", "feature", "recover evidence"}, dir, "test", os.Stdout, os.Stderr, func(ctx context.Context, dir string, opts cli.Options) (cli.Dependencies, func() error, error) {
+		deps, close, err := productionRuntimeDependencies(ctx, dir, opts)
+		if err == nil {
+			deps.Persistence = stopAfterCommit{deps.Persistence.(*storage.SQLiteStore)}
+		}
+		return deps, close, err
+	})
+	t.Fatalf("did not stop before review, exit=%d", code)
+}
+
+func TestProductionEvidenceResumeBeforeReview(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	testEvidenceResume(t, "stable", 0)
+}
+
+func TestProductionEvidenceResumeAfterFix(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	testEvidenceResume(t, "fix", 1)
+}
+
+func testEvidenceResume(t *testing.T, mode string, fixes int) {
+	t.Helper()
+	dir, log := setupEvidenceProduction(t, mode, fixes)
+	t.Chdir(dir)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEvidenceCrashHelper$")
+	cmd.Env = append(os.Environ(), "DIFFMILL_TEST_STOP="+string(engine.ActionReview))
+	data, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 81 {
+		t.Fatalf("crash: %v %s", err, data)
+	}
+	id := workflowID(t, string(data))
+	assertCalls := func(reviews int) {
+		t.Helper()
+		if got := string(mustProductionRead(t, log+".checkcount")); got != fmt.Sprint(2+fixes) {
+			t.Fatalf("check count=%s, want %d", got, 2+fixes)
+		}
+		calls := string(mustProductionRead(t, log))
+		for role, want := range map[string]int{"Planner": 1, "Implementer": 1, "Fixer": fixes, "Reviewer": reviews} {
+			if got := strings.Count(calls, "Diffmill "+role); got != want {
+				t.Fatalf("%s calls=%d, want %d", role, got, want)
+			}
+		}
+	}
+	status := workflowCLI(t, 0, "status", id)
+	for _, want := range []string{"action: review", "result=baseline_only", fmt.Sprintf("fixes-used: %d", fixes), fmt.Sprintf("stage: check attempt=%d status=confirmed", fixes+1)} {
+		if !strings.Contains(status, want) {
+			t.Fatal(status)
+		}
+	}
+	if fixes == 1 && !strings.Contains(status, "result=regression") {
+		t.Fatal(status)
+	}
+	assertCalls(0)
+	if fixes == 0 {
+		// A changed worktree must not be mistaken for the checked snapshot.
+		before := mustProductionRead(t, "greeting.txt")
+		if err := os.WriteFile("greeting.txt", []byte("external change"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		workflowCLI(t, 1, "resume", id)
+		assertCalls(0)
+		if err := os.WriteFile("greeting.txt", before, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := workflowCLI(t, 0, "resume", id); !strings.Contains(out, "state: accepted_with_baseline") {
+		t.Fatal(out)
+	}
+	status = workflowCLI(t, 0, "status", id)
+	for _, want := range []string{"state: accepted_with_baseline", "action: none", "result=baseline_only", fmt.Sprintf("fixes-used: %d", fixes)} {
+		if !strings.Contains(status, want) {
+			t.Fatal(status)
+		}
+	}
+	assertCalls(1)
+}
+
 func TestProductionEvidenceStableBaselineAcceptedWithBaseline(t *testing.T) {
 	if isolated(t) {
 		return
@@ -173,6 +279,20 @@ func TestProductionEvidenceAllBaselineErrorsResolved(t *testing.T) {
 	code, out, stderr := runEvidenceProduction(t, dir)
 	if code != 0 || !strings.Contains(out, "state: accepted") || strings.Contains(out, "accepted_with_baseline") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestProductionEvidenceCoverageLoss(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir, log := setupEvidenceProduction(t, "coverage-loss", 0)
+	code, out, stderr := runEvidenceProduction(t, dir)
+	if code != 1 || !strings.Contains(out, "state: rejected") || !strings.Contains(out, "coverage_loss") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if bytes.Contains(mustProductionRead(t, log), []byte("Diffmill Reviewer")) {
+		t.Fatal("unexpected reviewer invocation after coverage loss")
 	}
 }
 

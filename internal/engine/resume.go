@@ -124,21 +124,29 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 		return true
 	}
 	// A JSON prefix alone is not evidence that the checks actually ran.
-	var confirmed StageKind
+	var confirmed, previous StageKind
 	var checks, baselines int
 	for _, e := range history {
 		if e.Status == InvocationFinal {
 			return false
 		}
-		if e.Status != InvocationConfirmed || e.Attempt != c.Attempt {
+		if e.Status != InvocationConfirmed {
+			continue
+		}
+		// Baseline evidence is collected once, before the first implementation.
+		if e.Kind == StageBaseline {
+			if e.Attempt != 1 || e.Fix != 0 || (previous != StagePlan && previous != StageBaseline) {
+				return false
+			}
+			baselines++
+		}
+		previous = e.Kind
+		if e.Attempt != c.Attempt {
 			continue
 		}
 		confirmed = e.Kind
 		if e.Kind == StageCheck {
 			checks++
-		}
-		if e.Kind == StageBaseline {
-			baselines++
 		}
 	}
 	wantChecks := len(c.ConfirmedChecks)

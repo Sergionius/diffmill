@@ -705,7 +705,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			if digestErr != nil {
 				return nil, nil, terminalError(ctx, digestErr, "invalid check evidence"), true
 			}
-			record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: LogicalAttempt(s.fixes + 1), CheckIndex: index, Phase: "current", SnapshotID: expected.ID, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(spec.Processor, "\\x00"), Report: processed.Report, Digest: ref}
+			record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: LogicalAttempt(s.fixes + 1), CheckIndex: index, Phase: "current", SnapshotID: expected.ID, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(spec.Processor, "\x00"), Report: processed.Report, Digest: ref}
 			evidenceRecord = &record
 		}
 		s.history[len(s.history)-1].Check = &check

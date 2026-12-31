@@ -298,7 +298,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	// Every reviewer claim is proven from the actual incoming request: the
 	// original task, the exact plan, the full diff of the attempt against
 	// the original baseline and the results of the current check pass.
-	wantChecks := []engine.CheckResult{{Argv: []string{"diffmill-test", "check-greeting"}, ExitCode: 0}}
+	wantChecks := []engine.CheckResult{{Argv: []string{"diffmill-test", "check-greeting"}, ExitCode: 0, Mode: "strict"}}
 	if len(actors.reviewRequests) != 2 {
 		t.Fatalf("review requests=%d", len(actors.reviewRequests))
 	}
