@@ -27,6 +27,41 @@ func TestPolicyBudget(t *testing.T) {
 	}
 }
 
+func TestEvaluateAcceptanceEvidence(t *testing.T) {
+	approve := Review{Verdict: Approve}
+	baselineOnly := &EvidenceComparison{
+		Kind: EvidenceBaselineOnly, BaselineItems: []string{"test"}, CurrentItems: []string{"test"},
+		ExistingIssues:   []EvidenceIssueIdentity{{ItemID: "test", IssueID: "old", Fingerprint: "same"}},
+		BaselineExitCode: 1, CurrentExitCode: 1,
+	}
+	passed := &EvidenceComparison{
+		Kind: EvidencePassedResult, BaselineItems: []string{"test"}, CurrentItems: []string{"test"},
+		BaselineExitCode: 0, CurrentExitCode: 0,
+	}
+	tests := []struct {
+		name  string
+		input AcceptanceInput
+		want  State
+	}{
+		{"baseline only", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1, Comparison: baselineOnly}}, HasReview: true, Review: approve, CurrentSnapshot: true}, AcceptedWithBaseline},
+		{"baseline plus strict success", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1, Comparison: baselineOnly}, {ExitCode: 0}}, HasReview: true, Review: approve, CurrentSnapshot: true}, AcceptedWithBaseline},
+		{"all baseline issues resolved", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0, Comparison: passed}}, HasReview: true, Review: approve, CurrentSnapshot: true}, Accepted},
+		{"new issue", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1, Comparison: &EvidenceComparison{Kind: EvidenceRegression, BaselineItems: []string{"test"}, CurrentItems: []string{"test"}, NewIssues: []EvidenceIssueIdentity{{ItemID: "test", IssueID: "new", Fingerprint: "new"}}, BaselineExitCode: 0, CurrentExitCode: 1}}}, HasReview: true, Review: approve, CurrentSnapshot: true}, Rejected},
+		{"coverage loss at zero exit", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0, Comparison: &EvidenceComparison{Kind: EvidenceCoverageLoss, BaselineItems: []string{"test"}, CurrentItems: []string{"other"}, MissingItems: []string{"test"}, BaselineExitCode: 0, CurrentExitCode: 0}}}, HasReview: true, Review: approve, CurrentSnapshot: true}, Rejected},
+		{"arbitrary passed marker", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0, Comparison: &EvidenceComparison{Kind: EvidencePassedResult}}}, HasReview: true, Review: approve, CurrentSnapshot: true}, Rejected},
+		{"review rejected", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 0, Comparison: passed}}, HasReview: true, Review: Review{Verdict: RequestChanges}, CurrentSnapshot: true}, Rejected},
+		{"skipped", AcceptanceInput{Diff: "diff", Checks: []Check{{Skipped: true}}, HasReview: true, Review: approve, CurrentSnapshot: true}, Unverified},
+		{"stale snapshot", AcceptanceInput{Diff: "diff", Checks: []Check{{ExitCode: 1, Comparison: baselineOnly}}, HasReview: true, Review: approve, CurrentSnapshot: false}, Failed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := EvaluateAcceptance(tt.input); got != tt.want {
+				t.Fatalf("EvaluateAcceptance()=%s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEvaluateAcceptance(t *testing.T) {
 	validReview := Review{Verdict: Approve}
 	requestChanges := Review{Verdict: RequestChanges, Findings: []string{"fix"}}

@@ -15,7 +15,7 @@ func TestExitCode(t *testing.T) {
 		state domain.State
 		code  int
 	}{
-		{domain.Accepted, 0}, {domain.Rejected, 1}, {domain.Failed, 1},
+		{domain.Accepted, 0}, {domain.AcceptedWithBaseline, 0}, {domain.Rejected, 1}, {domain.Failed, 1},
 		{domain.Unverified, 3}, {domain.Interrupted, 130},
 	} {
 		if got := ExitCode(tc.state); got != tc.code {

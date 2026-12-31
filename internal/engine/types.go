@@ -153,6 +153,9 @@ type CheckResult struct {
 	// partial command result as evidence.
 	OutputComplete bool
 	Skipped        bool
+	// Comparison is populated only for a completed evidence-based check.
+	// Strict checks leave it nil and retain their existing exit-code policy.
+	Comparison *domain.EvidenceComparison
 }
 type ReviewRequest struct {
 	Task, Plan, Workdir, Diff string

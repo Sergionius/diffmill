@@ -25,8 +25,9 @@ func (p Policy) Valid() bool          { return p.Budget() >= 0 }
 func (p Policy) CanFix(used int) bool { return used < p.Budget() }
 
 type Check struct {
-	ExitCode int
-	Skipped  bool
+	ExitCode   int
+	Skipped    bool
+	Comparison *EvidenceComparison
 }
 
 type AcceptanceInput struct {
@@ -59,17 +60,44 @@ func EvaluateAcceptance(input AcceptanceInput) State {
 		return Rejected
 	}
 	missing := len(input.Checks) == 0
+	baselineOnly := false
 	for _, check := range input.Checks {
 		if check.Skipped {
 			missing = true
 			continue
 		}
-		if check.ExitCode != 0 {
+		if check.Comparison == nil {
+			// Checks without evidence retain the strict M4 policy.
+			if check.ExitCode != 0 {
+				return Rejected
+			}
+			continue
+		}
+		kind := check.Comparison.Kind
+		if check.Comparison.CurrentExitCode != check.ExitCode || len(check.Comparison.BaselineItems) == 0 || len(check.Comparison.CurrentItems) == 0 {
+			return Rejected
+		}
+		switch kind {
+		case EvidencePassedResult:
+			if check.ExitCode != 0 || check.Comparison.HasBaselineIssues() || len(check.Comparison.NewIssues) != 0 || len(check.Comparison.MissingItems) != 0 {
+				return Rejected
+			}
+		case EvidenceBaselineOnly:
+			if check.ExitCode == 0 || !check.Comparison.HasBaselineIssues() || len(check.Comparison.NewIssues) != 0 || len(check.Comparison.MissingItems) != 0 {
+				return Rejected
+			}
+			baselineOnly = true
+		case EvidenceRegression, EvidenceCoverageLoss, EvidenceSkippedResult:
+			return Rejected
+		default:
 			return Rejected
 		}
 	}
 	if missing {
 		return Unverified
+	}
+	if baselineOnly {
+		return AcceptedWithBaseline
 	}
 	return Accepted
 }

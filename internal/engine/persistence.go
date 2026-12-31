@@ -103,7 +103,7 @@ func (s *runState) finish(ctx context.Context, result Result) Result {
 	if p == nil {
 		return result
 	}
-	if result.State != domain.Accepted && result.State != domain.Unverified && result.State != domain.Rejected {
+	if result.State != domain.Accepted && result.State != domain.AcceptedWithBaseline && result.State != domain.Unverified && result.State != domain.Rejected {
 		if s.pendingInvocation {
 			// Preserve the last confirmed checkpoint. Only close this call's invocation.
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

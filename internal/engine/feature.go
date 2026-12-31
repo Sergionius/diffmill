@@ -857,7 +857,11 @@ func utf8Tail(value string, maxBytes int) string {
 func checkDomains(checks []CheckResult) []domain.Check {
 	result := make([]domain.Check, 0, len(checks))
 	for _, check := range checks {
-		result = append(result, domain.Check{ExitCode: check.ExitCode, Skipped: check.Skipped})
+		result = append(result, domain.Check{
+			ExitCode:   check.ExitCode,
+			Skipped:    check.Skipped,
+			Comparison: check.Comparison,
+		})
 	}
 	return result
 }

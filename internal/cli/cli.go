@@ -145,7 +145,7 @@ func doctor(out io.Writer) {
 }
 func ExitCode(s domain.State) int {
 	switch s {
-	case domain.Accepted:
+	case domain.Accepted, domain.AcceptedWithBaseline:
 		return 0
 	case domain.Interrupted:
 		return 130
