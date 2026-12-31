@@ -655,8 +655,14 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Check: &check, Snapshot: expected.ID, Failed: true})
 			return nil, nil, terminalError(ctx, nil, "check failed"), true
 		}
+		check.Index = index
+		if len(spec.Processor) > 0 {
+			check.Mode = "evidence"
+		} else {
+			check.Mode = "strict"
+		}
 		check.Argv = append([]string(nil), spec.Argv...)
-		s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Check: &check, Snapshot: expected.ID})
+		s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, CheckIndex: index, Check: &check, Snapshot: expected.ID})
 		if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
 			s.history[len(s.history)-1].Failed = true
 			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true

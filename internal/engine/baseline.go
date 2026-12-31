@@ -88,6 +88,8 @@ func (s *runState) baselineStage(ctx context.Context) (Result, bool) {
 		if err != nil || ctx.Err() != nil || check.Skipped || !check.OutputComplete {
 			return terminalError(ctx, err, "baseline check failed"), true
 		}
+		check.Index = index
+		check.Mode = "evidence"
 		if err := stableStage(ctx, s.req.Workdir, s.baseline, Snapshot{ID: s.baseline.Index}, s.deps.Workspace); err != nil {
 			return terminalError(ctx, err, "workspace changed unexpectedly"), true
 		}
@@ -117,7 +119,7 @@ func (s *runState) baselineStage(ctx context.Context) (Result, bool) {
 		record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: 1, CheckIndex: index, Phase: "baseline", SnapshotID: s.baseline.Index, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(s.deps.Checks[index].Processor, "\x00"), Report: processed.Report, Digest: digest}
 		s.baselineReports[index] = processed.Report
 		s.baselineChecks = append(s.baselineChecks, persisted)
-		s.history = append(s.history, StageRecord{Stage: string(StageBaseline), Attempt: 1, Snapshot: s.baseline.Index, Check: &check})
+		s.history = append(s.history, StageRecord{Stage: string(StageBaseline), Attempt: 1, CheckIndex: index, Snapshot: s.baseline.Index, Check: &check})
 		if p := s.persistent(); p != nil && invocation.Valid() {
 			next := ActionBaseline
 			if len(s.baselineChecks) == len(indexes) {

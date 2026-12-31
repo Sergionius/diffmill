@@ -19,27 +19,35 @@ func Report(r engine.Result) string {
 		fmt.Fprintf(&b, "run: %s\n", r.RunID)
 	}
 	fmt.Fprintf(&b, "state: %s\n", state)
-	var checkAttempt, command int
+	legacyCommands := map[int]int{}
 	for _, stage := range r.History {
 		fmt.Fprintf(&b, "stage: %s", stage.Stage)
 		if stage.Attempt > 0 {
 			fmt.Fprintf(&b, " attempt=%d", stage.Attempt)
 		}
 		// Even the program name or a check label can contain secrets.
-		if stage.Stage == "check" && (stage.Check == nil || !stage.Check.Skipped) {
-			if checkAttempt != stage.Attempt {
-				command, checkAttempt = 0, stage.Attempt
+		if (stage.Stage == "check" || stage.Stage == "baseline") && stage.Check != nil && !stage.Check.Skipped {
+			index := stage.Check.Index
+			if index == 0 && stage.CheckIndex == 0 {
+				// Pre-M5 callers did not persist an effective index. Keep their
+				// historical sequential rendering without affecting new records.
+				index = legacyCommands[stage.Attempt]
+				legacyCommands[stage.Attempt]++
+			} else if index < 0 {
+				index = stage.CheckIndex
 			}
-			command++
-			fmt.Fprintf(&b, " command=#%d", command)
+			fmt.Fprintf(&b, " command=#%d", index+1)
 		}
 		if stage.Check != nil {
-			switch {
-			case stage.Check.Skipped:
+			if stage.Stage == "baseline" {
+				b.WriteString(" checks: baseline")
+			} else if stage.Check.Skipped {
 				b.WriteString(" checks: skipped")
-			case stage.Check.ExitCode == 0:
+			} else if stage.Check.Comparison != nil {
+				fmt.Fprintf(&b, " checks: %s exit=%d", stage.Check.Comparison.Kind, stage.Check.ExitCode)
+			} else if stage.Check.ExitCode == 0 {
 				b.WriteString(" checks: passed")
-			default:
+			} else {
 				fmt.Fprintf(&b, " checks: failed exit=%d", stage.Check.ExitCode)
 			}
 		}
@@ -53,6 +61,9 @@ func Report(r engine.Result) string {
 	}
 	if r.Review != nil {
 		fmt.Fprintf(&b, "verdict: %s\n", r.Review.Verdict)
+	}
+	if summary := reportEvidenceSummary(r.History); summary != "" {
+		b.WriteString(summary)
 	}
 	if len(r.ChangedPaths) > 0 {
 		paths := make([]string, len(r.ChangedPaths))
@@ -70,6 +81,30 @@ func Report(r engine.Result) string {
 		fmt.Fprintf(&b, "reason: %s\n", safeReason(r.Reason))
 	}
 	return b.String()
+}
+
+func reportEvidenceSummary(history []engine.StageRecord) string {
+	latest := 0
+	for _, stage := range history {
+		if stage.Stage == "check" && stage.Check != nil && stage.Check.Comparison != nil && stage.Attempt > latest {
+			latest = stage.Attempt
+		}
+	}
+	var existing, added, resolved, missing int
+	for _, stage := range history {
+		if stage.Attempt != latest || stage.Check == nil || stage.Stage != "check" || stage.Check.Comparison == nil {
+			continue
+		}
+		comparison := stage.Check.Comparison
+		existing += len(comparison.ExistingIssues)
+		added += len(comparison.NewIssues)
+		resolved += len(comparison.ResolvedIssues)
+		missing += len(comparison.MissingItems)
+	}
+	if existing == 0 && added == 0 && resolved == 0 && missing == 0 {
+		return ""
+	}
+	return fmt.Sprintf("evidence: existing=%d new=%d resolved=%d missing=%d\n", existing, added, resolved, missing)
 }
 
 func safeReason(reason string) string {
@@ -95,6 +130,14 @@ func safeReason(reason string) string {
 		return reason
 	case reason == "check failed":
 		return reason
+	case strings.HasPrefix(reason, "evidence processor unavailable"), strings.HasPrefix(reason, "check processor failed"), strings.HasPrefix(reason, "baseline processor failed"):
+		return "evidence processor failed"
+	case strings.HasPrefix(reason, "invalid check evidence"), strings.HasPrefix(reason, "invalid baseline evidence"):
+		return "invalid evidence report"
+	case strings.HasPrefix(reason, "processor source unavailable"), strings.HasPrefix(reason, "processor source cleanup failed"):
+		return "processor source unavailable"
+	case strings.HasPrefix(reason, "evidence baseline unavailable"):
+		return "validation baseline unavailable"
 	case reason == "review failed":
 		return reason
 	case reason == "fix failed":

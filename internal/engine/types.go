@@ -150,6 +150,9 @@ type CheckRequest struct {
 	Check   CheckSpec
 }
 type CheckResult struct {
+	// Index is the zero-based position in the effective check list.
+	Index       int
+	Mode        string
 	Argv        []string
 	ExitCode    int
 	Stdout      string
@@ -210,10 +213,11 @@ type RunRequest struct {
 	ContinuePartial bool
 }
 type StageRecord struct {
-	Stage   string
-	Attempt int
-	Check   *CheckResult
-	Review  *domain.Review
+	Stage      string
+	Attempt    int
+	CheckIndex int
+	Check      *CheckResult
+	Review     *domain.Review
 	// Failed marks a stage that actually started and finished with an
 	// error, including a stage interrupted mid-call. Successful stages
 	// carry the recorded results without this marker.

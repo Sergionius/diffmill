@@ -54,6 +54,13 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 		if event.ErrorCategory != "" {
 			fmt.Fprintf(out, " error=%s", event.ErrorCategory)
 		}
+		if event.Mode != "" {
+			fmt.Fprintf(out, " mode=%s", event.Mode)
+		}
+		if event.ComparisonKind != "" {
+			fmt.Fprintf(out, " result=%s", event.ComparisonKind)
+			fmt.Fprintf(out, " existing=%d new=%d resolved=%d missing=%d", event.ExistingIssues, event.NewIssues, event.ResolvedIssues, event.MissingItems)
+		}
 		fmt.Fprintln(out)
 	}
 	return 0

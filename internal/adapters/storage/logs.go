@@ -32,6 +32,22 @@ type Event struct {
 	Message       string                  `json:"message,omitempty"`
 }
 
+// checkSummary is a fixed, numeric-only encoding kept in the existing message
+// column for schema compatibility. It never contains command text or report
+// identifiers.
+func checkSummary(mode, kind string, baselineItems, currentItems, existing, added, resolved, missing int) string {
+	return fmt.Sprintf("summary mode=%s result=%s baseline_items=%d current_items=%d existing=%d new=%d resolved=%d missing=%d", mode, kind, baselineItems, currentItems, existing, added, resolved, missing)
+}
+
+func parseCheckSummary(value string) (mode, kind string, counts [6]int, ok bool) {
+	var baseline, current, existing, added, resolved, missing int
+	if _, err := fmt.Sscanf(value, "summary mode=%s result=%s baseline_items=%d current_items=%d existing=%d new=%d resolved=%d missing=%d", &mode, &kind, &baseline, &current, &existing, &added, &resolved, &missing); err != nil {
+		return "", "", counts, false
+	}
+	counts = [6]int{baseline, current, existing, added, resolved, missing}
+	return mode, kind, counts, true
+}
+
 func (s *SQLiteStore) appendEventFile(event Event) error {
 	dir := filepath.Join(s.layout.Runs, string(event.RunID), "attempts", fmt.Sprintf("%04d", int(event.Attempt)))
 	if err := ensureArtifactDirectory(dir); err != nil {
@@ -91,7 +107,8 @@ func (s *SQLiteStore) Events(ctx context.Context, runID engine.RunID, attempt *e
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid event time")
 		}
-		result = append(result, engine.HistoryEvent{ID: e.ID, RunID: runID, Attempt: e.Attempt, InvocationID: engine.InvocationID(invocation), Kind: e.Kind, Stage: engine.StageKind(stage), Status: engine.InvocationStatus(status), Outcome: engine.WorkflowOutcome(outcome), CheckIndex: e.CheckIndex, ExitCode: e.ExitCode, Verdict: e.Verdict, ErrorCategory: e.ErrorCategory, OccurredAt: parsed.Format(time.RFC3339Nano), SnapshotID: e.SnapshotID, Message: e.Message})
+		mode, comparison, counts, _ := parseCheckSummary(e.Message)
+		result = append(result, engine.HistoryEvent{ID: e.ID, RunID: runID, Attempt: e.Attempt, InvocationID: engine.InvocationID(invocation), Kind: e.Kind, Stage: engine.StageKind(stage), Status: engine.InvocationStatus(status), Outcome: engine.WorkflowOutcome(outcome), CheckIndex: e.CheckIndex, ExitCode: e.ExitCode, Mode: mode, ComparisonKind: comparison, BaselineItems: counts[0], CurrentItems: counts[1], ExistingIssues: counts[2], NewIssues: counts[3], ResolvedIssues: counts[4], MissingItems: counts[5], Verdict: e.Verdict, ErrorCategory: e.ErrorCategory, OccurredAt: parsed.Format(time.RFC3339Nano), SnapshotID: e.SnapshotID, Message: e.Message})
 	}
 	return result, rows.Err()
 }

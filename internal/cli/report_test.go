@@ -28,7 +28,7 @@ func TestReportDoesNotLeakDiagnostics(t *testing.T) {
 }
 
 func TestReportTerminalStates(t *testing.T) {
-	for _, state := range []domain.State{domain.Accepted, domain.Rejected, domain.Failed, domain.Unverified, domain.Interrupted} {
+	for _, state := range []domain.State{domain.Accepted, domain.AcceptedWithBaseline, domain.Rejected, domain.Failed, domain.Unverified, domain.Interrupted} {
 		if got := Report(engine.Result{State: state}); !strings.Contains(got, "state: "+string(state)) {
 			t.Errorf("state=%s report=%q", state, got)
 		}
@@ -51,6 +51,22 @@ func TestReportSkippedChecks(t *testing.T) {
 
 // Every executed check command is reported separately under its own command
 // label, so multiple commands of one attempt stay distinguishable.
+func TestReportEvidenceSummaryIsSafeAndUsesEffectiveIndex(t *testing.T) {
+	result := engine.Result{State: domain.AcceptedWithBaseline, History: []engine.StageRecord{
+		{Stage: "baseline", Attempt: 1, CheckIndex: 1, Check: &engine.CheckResult{Index: 1, ExitCode: 1, Mode: "evidence"}},
+		{Stage: "check", Attempt: 1, CheckIndex: 1, Check: &engine.CheckResult{Index: 1, ExitCode: 1, Mode: "evidence", Comparison: &domain.EvidenceComparison{Kind: domain.EvidenceBaselineOnly, ExistingIssues: []domain.EvidenceIssueIdentity{{ItemID: "secret-item", IssueID: "secret-issue", Fingerprint: "secret-fingerprint"}}, ResolvedIssues: []domain.EvidenceIssueIdentity{{ItemID: "resolved", IssueID: "issue", Fingerprint: "fp"}}}}},
+	}}
+	got := Report(result)
+	for _, want := range []string{"state: accepted_with_baseline", "stage: baseline attempt=1 command=#2 checks: baseline", "checks: baseline_only exit=1", "evidence: existing=1 new=0 resolved=1 missing=0"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("report=%q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "secret-item") || strings.Contains(got, "secret-fingerprint") || strings.Contains(got, "checks: passed") {
+		t.Fatalf("unsafe or misleading report=%q", got)
+	}
+}
+
 func TestReportLabelsEachExecutedCheck(t *testing.T) {
 	result := engine.Result{
 		State: domain.Rejected,

@@ -58,6 +58,18 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	for _, entry := range details.History {
 		fmt.Fprintf(out, "stage: %s attempt=%d status=%s outcome=%s\n", entry.Kind, entry.Attempt, entry.Status, entry.Outcome)
 	}
+	if events, err := deps.History.Events(ctx, options.RunID, nil); err == nil {
+		for _, event := range events {
+			if event.Stage != engine.StageCheck && event.Stage != engine.StageBaseline || event.Kind != "completed" {
+				continue
+			}
+			fmt.Fprintf(out, "check: command=#%d stage=%s exit=%d", event.CheckIndex, event.Stage, event.ExitCode)
+			if event.ComparisonKind != "" {
+				fmt.Fprintf(out, " result=%s existing=%d new=%d resolved=%d missing=%d", event.ComparisonKind, event.ExistingIssues, event.NewIssues, event.ResolvedIssues, event.MissingItems)
+			}
+			fmt.Fprintln(out)
+		}
+	}
 	if details.HasCheckpoint {
 		fmt.Fprintf(out, "snapshot: %s\n", details.Checkpoint.CurrentSnapshot.ID)
 		fmt.Fprintf(out, "fixes-used: %d\n", details.Checkpoint.FixesUsed)

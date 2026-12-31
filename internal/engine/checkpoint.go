@@ -413,6 +413,9 @@ type HistoryEvent struct {
 	Status                                                  InvocationStatus
 	Outcome                                                 WorkflowOutcome
 	CheckIndex, ExitCode                                    int
+	Mode, ComparisonKind                                    string
+	BaselineItems, CurrentItems                             int
+	ExistingIssues, NewIssues, ResolvedIssues, MissingItems int
 	Verdict, ErrorCategory, OccurredAt, SnapshotID, Message string
 }
 

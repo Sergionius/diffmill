@@ -136,10 +136,14 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	} else if kind == string(engine.StageCheck) || kind == string(engine.StageBaseline) {
 		completedEvent.CheckIndex = persistedCheckIndex(cp)
 		completedEvent.ExitCode = persistedCheckExit(cp)
+		if result := persistedCheckSummary(cp, kind); result != "" {
+			completedEvent.Message = result
+		}
 		if cp.FixContext != nil && cp.FixContext.Check != nil {
 			f := cp.FixContext.Check
 			completedEvent.CheckIndex = f.CheckIndex + 1
 			completedEvent.ExitCode = f.ExitCode
+			completedEvent.Message = checkSummary(summaryMode(f.ComparisonKind), f.ComparisonKind, 0, 0, f.ExistingIssues, f.NewIssues, f.ResolvedIssues, f.MissingItems)
 			phase := "current"
 			if kind == string(engine.StageBaseline) {
 				phase = "baseline"
@@ -225,6 +229,34 @@ func (s *SQLiteStore) SaveArtifact(ctx context.Context, runID engine.RunID, atte
 		return fmt.Errorf("save artifact: %w", err)
 	}
 	return tx.Commit()
+}
+
+func summaryMode(kind string) string {
+	if kind == "" {
+		return "strict"
+	}
+	return "evidence"
+}
+
+func persistedCheckSummary(checkpoint engine.Checkpoint, kind string) string {
+	var results []engine.PersistedCheckResult
+	if kind == string(engine.StageBaseline) {
+		results = checkpoint.BaselineChecks
+	} else {
+		results = checkpoint.ConfirmedChecks
+	}
+	if len(results) == 0 {
+		return ""
+	}
+	r := results[len(results)-1]
+	mode := "strict"
+	if r.ComparisonKind != "" {
+		mode = "evidence"
+	}
+	if kind == string(engine.StageBaseline) {
+		return checkSummary("baseline", "baseline", r.BaselineItems, 0, 0, 0, 0, 0)
+	}
+	return checkSummary(mode, r.ComparisonKind, r.BaselineItems, r.CurrentItems, r.ExistingIssues, r.NewIssues, r.ResolvedIssues, r.MissingItems)
 }
 
 func persistedCheckExit(checkpoint engine.Checkpoint) int {
