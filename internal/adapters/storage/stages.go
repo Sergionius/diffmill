@@ -95,6 +95,21 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	if prior != engine.InvocationStarted && !(prior == engine.InvocationConfirmed && final) {
 		return fmt.Errorf("stage already completed")
 	}
+	for _, record := range result.Evidence {
+		if record.RunID != runID || record.Attempt != engine.LogicalAttempt(attempt) {
+			return fmt.Errorf("evidence is not bound to stage")
+		}
+		if err := validateEvidenceRecord(record); err != nil {
+			return err
+		}
+		payload, err := canonicalReport(record.Report)
+		if err != nil {
+			return err
+		}
+		if err := insertEvidenceTx(ctx, tx, record, payload); err != nil {
+			return err
+		}
+	}
 	completedAt := time.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE stages SET status = ?, outcome = ?, completed_at = ?
 		WHERE run_id = ? AND invocation_id = ? AND status = ?`, string(result.Status), string(result.Outcome), completedAt.Format(time.RFC3339Nano),
@@ -119,12 +134,17 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 		completedEvent.Kind = "final"
 		completedEvent.Message = string(cp.FinalState)
 	} else if kind == string(engine.StageCheck) {
-		completedEvent.CheckIndex = len(cp.ConfirmedChecks)
+		completedEvent.CheckIndex = persistedCheckIndex(cp)
+		completedEvent.ExitCode = persistedCheckExit(cp)
 		if cp.FixContext != nil && cp.FixContext.Check != nil {
 			f := cp.FixContext.Check
 			completedEvent.CheckIndex = f.CheckIndex + 1
 			completedEvent.ExitCode = f.ExitCode
-			if _, err := tx.ExecContext(ctx, `INSERT INTO private_diagnostics(run_id,attempt,check_index,diagnostics) VALUES(?,?,?,?)`, runID, attempt, f.CheckIndex+1, f.Diagnostics); err != nil {
+			phase := "current"
+			if kind == string(engine.StageBaseline) {
+				phase = "baseline"
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO private_diagnostics(run_id,attempt,phase,check_index,diagnostics) VALUES(?,?,?,?,?)`, runID, attempt, phase, f.CheckIndex+1, f.Diagnostics); err != nil {
 				return err
 			}
 		}
@@ -205,6 +225,26 @@ func (s *SQLiteStore) SaveArtifact(ctx context.Context, runID engine.RunID, atte
 		return fmt.Errorf("save artifact: %w", err)
 	}
 	return tx.Commit()
+}
+
+func persistedCheckExit(checkpoint engine.Checkpoint) int {
+	if len(checkpoint.ConfirmedChecks) > 0 {
+		return checkpoint.ConfirmedChecks[len(checkpoint.ConfirmedChecks)-1].ExitCode
+	}
+	if len(checkpoint.BaselineChecks) > 0 {
+		return checkpoint.BaselineChecks[len(checkpoint.BaselineChecks)-1].ExitCode
+	}
+	return 0
+}
+
+func persistedCheckIndex(checkpoint engine.Checkpoint) int {
+	if len(checkpoint.ConfirmedChecks) > 0 {
+		return checkpoint.ConfirmedChecks[len(checkpoint.ConfirmedChecks)-1].Index + 1
+	}
+	if len(checkpoint.BaselineChecks) > 0 {
+		return checkpoint.BaselineChecks[len(checkpoint.BaselineChecks)-1].Index + 1
+	}
+	return 0
 }
 
 func validInvocationStatus(status engine.InvocationStatus) bool {

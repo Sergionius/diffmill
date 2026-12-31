@@ -98,6 +98,15 @@ type DurableSnapshotStore interface {
 // RunPersistence is the Engine-consumer port for durable workflow state. A
 // store must record BeginStage before invoking an external executor and must
 // atomically pair a confirmed result with its next checkpoint.
+// EvidencePersistence is deliberately narrower than RunPersistence. It
+// exposes structured evidence operations without exposing SQL or public event
+// storage to the Engine.
+type EvidencePersistence interface {
+	SaveEvidence(context.Context, EvidenceRecord) error
+	LoadEvidence(context.Context, RunID, LogicalAttempt, string, int) (EvidenceRecord, error)
+	ListEvidence(context.Context, RunID, LogicalAttempt, string) ([]EvidenceRecord, error)
+}
+
 type RunPersistence interface {
 	CreateRun(context.Context, RunConfig, Baseline) (RunID, error)
 	BeginStage(context.Context, RunID, StageStart) error

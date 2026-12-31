@@ -30,19 +30,22 @@ func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, ba
 		return "", fmt.Errorf("begin create run: %w", err)
 	}
 	defer rollback(tx)
-	var plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion any
+	var plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree any
 	if config.ConfigVersion != 0 {
 		plannerModel, developerModel, reviewerModel = config.PlannerModel, config.DeveloperModel, config.ReviewerModel
 		stepTimeout, projectPresent, projectSHA = int64(config.StepTimeout), boolInt(config.ProjectConfigPresent), config.ProjectConfigSHA256
 		projectChecks, cliChecks, configVersion = config.ProjectChecks, config.CLIChecks, config.ConfigVersion
+		if config.EvidenceEnabled {
+			evidenceVersion, evidenceEnabled, sourceTree = config.EvidenceContractVersion, boolInt(true), config.ProcessorSourceTree
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs
 		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, check_count,
 		 planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256,
-		 project_checks, cli_checks, config_version, baseline_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), config.Task, config.Planner, config.Developer,
+		 project_checks, cli_checks, config_version, evidence_contract_version, evidence_enabled, processor_source_tree, baseline_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `, string(id), config.Task, config.Planner, config.Developer,
 		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, nullableInt(config.CheckCount),
-		plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, string(data))
+		plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree, string(data))
 	if err != nil {
 		return "", fmt.Errorf("insert run: %w", err)
 	}
@@ -60,17 +63,25 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 	var baseline engine.Baseline
 	var baselineJSON string
 	countExpr := "COALESCE(check_count,-1)"
-	m4Expr := "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version"
+	m4Expr := "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version, evidence_contract_version, evidence_enabled, processor_source_tree"
 	if s.legacyCounts {
 		countExpr = "-1"
 	}
 	if s.legacyM4 {
 		m4Expr = "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
 	}
-	var plannerModel, developerModel, reviewerModel, projectSHA sql.NullString
-	var stepTimeout, projectPresent, projectChecks, cliChecks, configVersion sql.NullInt64
+	if s.legacyV4 {
+		m4Expr = "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version"
+	}
+	var plannerModel, developerModel, reviewerModel, projectSHA, sourceTree sql.NullString
+	var stepTimeout, projectPresent, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled sql.NullInt64
 	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, `+countExpr+`, `+m4Expr+`, baseline_json FROM runs WHERE run_id = ?`, string(id))
-	if err := row.Scan(&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &config.CheckCount, &plannerModel, &developerModel, &reviewerModel, &stepTimeout, &projectPresent, &projectSHA, &projectChecks, &cliChecks, &configVersion, &baselineJSON); err != nil {
+	scan := []any{&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &config.CheckCount, &plannerModel, &developerModel, &reviewerModel, &stepTimeout, &projectPresent, &projectSHA, &projectChecks, &cliChecks, &configVersion}
+	if !s.legacyM4 && !s.legacyV4 {
+		scan = append(scan, &evidenceVersion, &evidenceEnabled, &sourceTree)
+	}
+	scan = append(scan, &baselineJSON)
+	if err := row.Scan(scan...); err != nil {
 		if err == sql.ErrNoRows {
 			return engine.RunConfig{}, engine.Baseline{}, ErrNotFound
 		}
@@ -102,6 +113,15 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 	}
 	if configVersion.Valid {
 		config.ConfigVersion = int(configVersion.Int64)
+	}
+	if evidenceVersion.Valid {
+		config.EvidenceContractVersion = int(evidenceVersion.Int64)
+	}
+	if evidenceEnabled.Valid {
+		config.EvidenceEnabled = evidenceEnabled.Int64 != 0
+	}
+	if sourceTree.Valid {
+		config.ProcessorSourceTree = sourceTree.String
 	}
 	if err := json.Unmarshal([]byte(baselineJSON), &baseline); err != nil || baseline.Head == "" {
 		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("invalid stored baseline")

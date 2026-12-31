@@ -17,6 +17,10 @@ import (
 // whenever persisted values cease to be safely interpretable by a newer build.
 const ContractVersion = 1
 
+// EvidenceContractVersion is independent from the SQLite schema version. It
+// identifies the canonical evidence payload stored for an M5 run.
+const EvidenceContractVersion = 1
+
 type RunID string
 type AttemptID string
 type StageID string
@@ -35,6 +39,7 @@ type WorkflowOutcome string
 
 const (
 	StagePlan      StageKind = "plan"
+	StageBaseline  StageKind = "baseline"
 	StageImplement StageKind = "implement"
 	StageCheck     StageKind = "check"
 	StageReview    StageKind = "review"
@@ -53,6 +58,7 @@ const (
 	OutcomeFinal          WorkflowOutcome = "final"
 
 	ActionPlan        NextAction = "plan"
+	ActionBaseline    NextAction = "baseline"
 	ActionImplement   NextAction = "implement"
 	ActionContinue    NextAction = "continue-partial"
 	ActionCheck       NextAction = "check"
@@ -85,24 +91,26 @@ func validIdentifier(value string) bool {
 const ConfigVersion = 1
 
 type RunConfig struct {
-	Task                 string        `json:"task"`
-	Planner              string        `json:"planner"`
-	Developer            string        `json:"developer"`
-	Reviewer             string        `json:"reviewer"`
-	PlannerModel         string        `json:"planner_model,omitempty"`
-	DeveloperModel       string        `json:"developer_model,omitempty"`
-	ReviewerModel        string        `json:"reviewer_model,omitempty"`
-	MaxFixes             int           `json:"max_fixes"`
-	StepTimeout          time.Duration `json:"step_timeout_ns,omitempty"`
-	ProjectConfigPresent bool          `json:"project_config_present"`
-	ProjectConfigSHA256  string        `json:"project_config_sha256,omitempty"`
-	ProjectChecks        int           `json:"project_checks"`
-	CLIChecks            int           `json:"cli_checks"`
-	ContractVersion      int           `json:"contract_version"`
-	ConfigVersion        int           `json:"config_version,omitempty"`
-	ChecksFingerprint    string        `json:"checks_fingerprint"`
-	CheckCount           int           `json:"check_count"`
-	ProcessorSourceTree  string        `json:"processor_source_tree,omitempty"`
+	Task                    string        `json:"task"`
+	Planner                 string        `json:"planner"`
+	Developer               string        `json:"developer"`
+	Reviewer                string        `json:"reviewer"`
+	PlannerModel            string        `json:"planner_model,omitempty"`
+	DeveloperModel          string        `json:"developer_model,omitempty"`
+	ReviewerModel           string        `json:"reviewer_model,omitempty"`
+	MaxFixes                int           `json:"max_fixes"`
+	StepTimeout             time.Duration `json:"step_timeout_ns,omitempty"`
+	ProjectConfigPresent    bool          `json:"project_config_present"`
+	ProjectConfigSHA256     string        `json:"project_config_sha256,omitempty"`
+	ProjectChecks           int           `json:"project_checks"`
+	CLIChecks               int           `json:"cli_checks"`
+	ContractVersion         int           `json:"contract_version"`
+	ConfigVersion           int           `json:"config_version,omitempty"`
+	ChecksFingerprint       string        `json:"checks_fingerprint"`
+	CheckCount              int           `json:"check_count"`
+	ProcessorSourceTree     string        `json:"processor_source_tree,omitempty"`
+	EvidenceContractVersion int           `json:"evidence_contract_version,omitempty"`
+	EvidenceEnabled         bool          `json:"evidence_enabled,omitempty"`
 }
 
 func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, checks []CheckSpec) (RunConfig, error) {
@@ -140,6 +148,27 @@ func NewM4RunConfig(task, planner, developer, reviewer, plannerModel, developerM
 		CheckCount: len(checks)}, nil
 }
 
+// NewM5RunConfig adds the persisted identity needed by evidence-enabled runs
+// while retaining the complete M4 provider configuration.
+func NewM5RunConfig(task, planner, developer, reviewer, plannerModel, developerModel, reviewerModel string, maxFixes int, stepTimeout time.Duration, projectPresent bool, projectSHA256, sourceTree string, projectChecks, cliChecks int, checks []CheckSpec) (RunConfig, error) {
+	config, err := NewM4RunConfig(task, planner, developer, reviewer, plannerModel, developerModel, reviewerModel, maxFixes, stepTimeout, projectPresent, projectSHA256, projectChecks, cliChecks, checks)
+	if err != nil {
+		return RunConfig{}, err
+	}
+	for _, check := range checks {
+		if len(check.Processor) > 0 {
+			if sourceTree == "" || !validSHA256(sourceTree) {
+				return RunConfig{}, errors.New("invalid processor source tree")
+			}
+			config.EvidenceEnabled = true
+			config.EvidenceContractVersion = EvidenceContractVersion
+			config.ProcessorSourceTree = sourceTree
+			break
+		}
+	}
+	return config, nil
+}
+
 // ValidateRunConfig checks both legacy M3 records and complete M4 records.
 // A legacy record is intentionally not upgraded with invented values.
 func ValidateRunConfig(config RunConfig) error {
@@ -157,6 +186,13 @@ func ValidateRunConfig(config RunConfig) error {
 	}
 	if config.ChecksFingerprint == "" {
 		return errors.New("missing checks fingerprint")
+	}
+	if config.EvidenceEnabled {
+		if config.EvidenceContractVersion != EvidenceContractVersion || !validSHA256(config.ProcessorSourceTree) {
+			return errors.New("invalid evidence configuration")
+		}
+	} else if config.EvidenceContractVersion != 0 || config.ProcessorSourceTree != "" {
+		return errors.New("unexpected evidence identity")
 	}
 	return nil
 }
@@ -220,9 +256,17 @@ func ChecksFingerprint(checks []CheckSpec) (string, error) {
 }
 
 type PersistedCheckResult struct {
-	Index    int  `json:"index"`
-	ExitCode int  `json:"exit_code"`
-	Skipped  bool `json:"skipped"`
+	Index          int    `json:"index"`
+	ExitCode       int    `json:"exit_code"`
+	Skipped        bool   `json:"skipped"`
+	EvidenceRef    string `json:"evidence_ref,omitempty"`
+	ComparisonKind string `json:"comparison_kind,omitempty"`
+	BaselineItems  int    `json:"baseline_items,omitempty"`
+	CurrentItems   int    `json:"current_items,omitempty"`
+	ExistingIssues int    `json:"existing_issues,omitempty"`
+	NewIssues      int    `json:"new_issues,omitempty"`
+	ResolvedIssues int    `json:"resolved_issues,omitempty"`
+	MissingItems   int    `json:"missing_items,omitempty"`
 }
 
 type PersistedFixContext struct {
@@ -230,9 +274,13 @@ type PersistedFixContext struct {
 	Findings []string               `json:"findings,omitempty"`
 }
 type PersistedCheckFailure struct {
-	CheckIndex  int    `json:"check_index"`
-	ExitCode    int    `json:"exit_code"`
-	Diagnostics string `json:"diagnostics,omitempty"`
+	CheckIndex     int    `json:"check_index"`
+	ExitCode       int    `json:"exit_code"`
+	Diagnostics    string `json:"diagnostics,omitempty"`
+	ComparisonKind string `json:"comparison_kind,omitempty"`
+	NewIssues      int    `json:"new_issues,omitempty"`
+	MissingItems   int    `json:"missing_items,omitempty"`
+	ExistingIssues int    `json:"existing_issues,omitempty"`
 }
 
 type Checkpoint struct {
@@ -244,6 +292,8 @@ type Checkpoint struct {
 	Attempt          LogicalAttempt         `json:"attempt"`
 	FixesUsed        FixNumber              `json:"fixes_used"`
 	ConfirmedChecks  []PersistedCheckResult `json:"confirmed_checks,omitempty"`
+	BaselineChecks   []PersistedCheckResult `json:"baseline_checks,omitempty"`
+	BaselineContract int                    `json:"baseline_contract,omitempty"`
 	FinalState       domain.State           `json:"final_state,omitempty"`
 	ArtifactVersion  int                    `json:"artifact_version,omitempty"`
 	Verdict          domain.Verdict         `json:"verdict,omitempty"`
@@ -273,12 +323,32 @@ type StageResult struct {
 	Status     InvocationStatus `json:"status"`
 	Outcome    WorkflowOutcome  `json:"outcome"`
 	Checkpoint Checkpoint       `json:"checkpoint"`
+	// Evidence is persisted in the same transaction as the stage completion.
+	// It is omitted from public checkpoint JSON and is consumed only by the
+	// storage adapter.
+	Evidence []EvidenceRecord `json:"-"`
 }
 
 type RunArtifact struct {
 	Name    string
 	Content []byte
 	Private bool
+}
+
+// EvidenceRecord is the private, versioned storage envelope for one evidence
+// report. Report is canonicalized and digest-checked by the storage adapter.
+type EvidenceRecord struct {
+	ContractVersion int                   `json:"contract_version"`
+	RunID           RunID                 `json:"run_id"`
+	Attempt         LogicalAttempt        `json:"attempt"`
+	CheckIndex      int                   `json:"check_index"`
+	Phase           string                `json:"phase"`
+	SnapshotID      string                `json:"snapshot_id"`
+	ExitCode        int                   `json:"exit_code"`
+	SourceTree      string                `json:"source_tree"`
+	Processor       string                `json:"processor_ref"`
+	Report          domain.EvidenceReport `json:"report"`
+	Digest          string                `json:"digest"`
 }
 
 // PlanArtifact is the private, validated planning result needed by resume.

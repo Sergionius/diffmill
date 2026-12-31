@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,6 +63,48 @@ func TestSQLiteCheckCountMigration(t *testing.T) {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSQLiteMigratesV4StagesAndPreservesForeignKeys(t *testing.T) {
+	ctx := context.Background()
+	layout := testLayout(t)
+	store, err := OpenSQLite(ctx, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateRun(ctx, testConfig(t), engine.Baseline{Head: "head"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := engine.StageStart{RunID: run, AttemptID: "attempt-1", StageID: "plan", InvocationID: "plan-call", Kind: engine.StagePlan, Attempt: 1}
+	if err := store.BeginStage(ctx, run, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteStage(ctx, run, start.InvocationID, engine.StageResult{Status: engine.InvocationConfirmed, Outcome: engine.OutcomeConfirmed, Checkpoint: engine.Checkpoint{ContractVersion: engine.ContractVersion, NextAction: engine.ActionImplement, Outcome: engine.OutcomeConfirmed}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE schema_version SET version=4`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = OpenSQLite(ctx, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	baseline := engine.StageStart{RunID: run, AttemptID: "attempt-2", StageID: "baseline", InvocationID: "baseline-call", Kind: engine.StageBaseline, Attempt: 2}
+	if err := store.BeginStage(ctx, run, baseline); err != nil {
+		t.Fatal(err)
+	}
+	var foreignKeys string
+	if err := store.db.QueryRow(`PRAGMA foreign_key_check`).Scan(&foreignKeys); err != sql.ErrNoRows {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("foreign key violation: %s", foreignKeys)
 	}
 }
 
