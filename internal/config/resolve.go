@@ -41,18 +41,20 @@ type RoleSettings struct {
 
 // Check is an argv-preserving check command.
 type Check struct {
-	Name string
-	Argv []string
+	Name      string
+	Argv      []string
+	Processor []string
 }
 
 // EffectiveConfig contains only resolved, executable settings.
 type EffectiveConfig struct {
-	Planner     RoleSettings
-	Developer   RoleSettings
-	Reviewer    RoleSettings
-	MaxFixes    int
-	StepTimeout time.Duration
-	Checks      []Check
+	Planner             RoleSettings
+	Developer           RoleSettings
+	Reviewer            RoleSettings
+	MaxFixes            int
+	StepTimeout         time.Duration
+	Checks              []Check
+	ProcessorSourceTree string
 }
 
 // CLIOverrides is the explicit portion of command-line configuration. Nil
@@ -126,7 +128,7 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 		}
 		for _, step := range f.Steps {
 			if len(step.Run) > 0 {
-				out.Checks = append(out.Checks, Check{Name: step.Run[0], Argv: append([]string(nil), step.Run...)})
+				out.Checks = append(out.Checks, Check{Name: step.Run[0], Argv: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
 			}
 		}
 	}
@@ -163,7 +165,7 @@ func cliRole(c CLIOverrides, role Role) (*Provider, *string) {
 func cloneChecks(in []Check) []Check {
 	out := make([]Check, len(in))
 	for i, c := range in {
-		out[i] = Check{Name: c.Name, Argv: append([]string(nil), c.Argv...)}
+		out[i] = Check{Name: c.Name, Argv: append([]string(nil), c.Argv...), Processor: append([]string(nil), c.Processor...)}
 	}
 	return out
 }

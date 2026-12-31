@@ -139,11 +139,14 @@ func validateFeature(node *yaml.Node, path string) error {
 		if err != nil {
 			return err
 		}
-		if err := onlyKeys(sm, p, "agent", "run"); err != nil {
+		if err := onlyKeys(sm, p, "agent", "run", "processor"); err != nil {
 			return err
 		}
-		agent, run := field(sm, "agent"), field(sm, "run")
+		agent, run, processor := field(sm, "agent"), field(sm, "run"), field(sm, "processor")
 		if (agent == nil) == (run == nil) {
+			if processor != nil {
+				return invalid(p+".processor", "only allowed with run")
+			}
 			return invalid(p, "exactly one of agent or run is required")
 		}
 		if agent != nil {
@@ -157,6 +160,11 @@ func validateFeature(node *yaml.Node, path string) error {
 		} else {
 			if err := validateRun(run, p+".run"); err != nil {
 				return err
+			}
+			if processor != nil {
+				if err := validateRun(processor, p+".processor"); err != nil {
+					return err
+				}
 			}
 		}
 	}

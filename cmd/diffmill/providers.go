@@ -92,6 +92,16 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 			return config.EffectiveConfig{}, nil, err
 		}
 	}
+	if project != nil && projectHasProcessor(project.Document) {
+		baseline, err := (git.Workspace{}).Baseline(ctx, root)
+		if err != nil {
+			return config.EffectiveConfig{}, nil, fmt.Errorf("capture processor source tree: %w", err)
+		}
+		if saved != nil && saved.ProcessorSourceTree != "" && saved.ProcessorSourceTree != baseline.Index {
+			return config.EffectiveConfig{}, nil, errors.New("processor source tree changed since the original run")
+		}
+		resolved.ProcessorSourceTree = baseline.Index
+	}
 	if project != nil {
 		if err := ensureProjectTrust(ctx, project, os.Stdin, os.Stdout, trustDetailsForResolved(resolved, project)); err != nil {
 			return config.EffectiveConfig{}, nil, err
@@ -108,9 +118,24 @@ func projectDocument(p *projectConfiguration) *config.ProjectConfig {
 }
 
 func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) cli.TrustDetails {
-	return cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), Agents: []cli.TrustAgent{
+	details := cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), SourceTree: e.ProcessorSourceTree, Agents: []cli.TrustAgent{
 		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model}, {Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model}, {Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model},
 	}, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
+	for _, step := range p.Document.Workflows.Feature.Steps {
+		if len(step.Run) > 0 {
+			details.CheckDetails = append(details.CheckDetails, cli.TrustCheck{Command: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
+		}
+	}
+	return details
+}
+
+func projectHasProcessor(p config.ProjectConfig) bool {
+	for _, step := range p.Workflows.Feature.Steps {
+		if len(step.Processor) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func checkArgvsFromProject(p config.ProjectConfig) [][]string {
@@ -178,7 +203,8 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective)
 	if options.Command == "resume" {
 		checks := projectChecks(project)
-		checks = append(checks, options.Checks...)
+		// CLI checks are always strict and are appended after project checks.
+		checks = append(checks, cloneEngineChecks(options.Checks)...)
 		deps.Checks = checks
 		deps.RunConfig = *saved
 	} else {
@@ -188,6 +214,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 			_ = resources.close()
 			return cli.Dependencies{}, nil, cfgErr
 		}
+		cfg.ProcessorSourceTree = effective.ProcessorSourceTree
 		deps.Checks, deps.RunConfig = checks, cfg
 	}
 	return deps, resources.close, nil
@@ -198,15 +225,25 @@ func projectChecks(p *projectConfiguration) []engine.CheckSpec {
 		return nil
 	}
 	var out []engine.CheckSpec
-	for _, argv := range checkArgvsFromProject(p.Document) {
-		out = append(out, engine.CheckSpec{Name: argv[0], Argv: argv})
+	for _, step := range p.Document.Workflows.Feature.Steps {
+		if len(step.Run) == 0 {
+			continue
+		}
+		out = append(out, engine.CheckSpec{Name: step.Run[0], Argv: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
+	}
+	return out
+}
+func cloneEngineChecks(in []engine.CheckSpec) []engine.CheckSpec {
+	out := make([]engine.CheckSpec, len(in))
+	for i := range in {
+		out[i] = engine.CheckSpec{Name: in[i].Name, Argv: append([]string(nil), in[i].Argv...), Processor: append([]string(nil), in[i].Processor...)}
 	}
 	return out
 }
 func toEngineChecks(in []config.Check) []engine.CheckSpec {
 	out := make([]engine.CheckSpec, len(in))
 	for i := range in {
-		out[i] = engine.CheckSpec{Name: in[i].Name, Argv: append([]string(nil), in[i].Argv...)}
+		out[i] = engine.CheckSpec{Name: in[i].Name, Argv: append([]string(nil), in[i].Argv...), Processor: append([]string(nil), in[i].Processor...)}
 	}
 	return out
 }

@@ -29,6 +29,10 @@ func TestEnsureTrustedPromptsAndPersistsExactSnapshot(t *testing.T) {
 	if !strings.Contains(out.String(), "SHA-256:") || !strings.Contains(out.String(), `x\n`) || !strings.Contains(out.String(), `a\t`) {
 		t.Fatalf("prompt=%q", out.String())
 	}
+	out.Reset()
+	if err := EnsureTrusted(context.Background(), config.NewTrustStore(t.TempDir()), snapshot, TrustDetails{Project: root, Config: path, Hash: snapshot.Hash(), CheckDetails: []TrustCheck{{Command: []string{"make", "test"}, Processor: []string{"parse"}}}}, TrustIO{In: strings.NewReader("n\n"), Out: &out, Interactive: true}); err == nil || !strings.Contains(out.String(), "mode: baseline") || !strings.Contains(out.String(), "Processors receive") {
+		t.Fatalf("baseline prompt=%q err=%v", out.String(), err)
+	}
 	if ok, err := store.Trusted(root, snapshot.Hash()); err != nil || !ok {
 		t.Fatalf("trusted=%v err=%v", ok, err)
 	}

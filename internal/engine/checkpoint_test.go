@@ -30,6 +30,24 @@ func TestChecksFingerprintPreservesArgBoundariesAndOrder(t *testing.T) {
 	}
 }
 
+func TestChecksFingerprintIncludesProcessorAndPreservesLegacyValue(t *testing.T) {
+	legacy, err := ChecksFingerprint([]CheckSpec{{Name: "test", Argv: []string{"go", "test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withProcessor, err := ChecksFingerprint([]CheckSpec{{Name: "test", Argv: []string{"go", "test"}, Processor: []string{"parse"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy == withProcessor {
+		t.Fatal("processor change did not change fingerprint")
+	}
+	again, _ := ChecksFingerprint([]CheckSpec{{Name: "test", Argv: []string{"go", "test"}}})
+	if legacy != again {
+		t.Fatal("legacy fingerprint is not stable")
+	}
+}
+
 func TestNewM4RunConfigPreservesEffectiveConfiguration(t *testing.T) {
 	config, err := NewM4RunConfig("task", "pi", "pi", "claude", "openai-codex/model-a", "openai-codex/model-b", "claude/model-c", 0, 3*time.Minute, true, strings.Repeat("a", 64), 1, 1, []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}, {Name: "lint", Argv: []string{"go", "vet"}}})
 	if err != nil {

@@ -57,6 +57,10 @@ func TestDecodeRejectsMalformedFeatures(t *testing.T) {
 		{"argv number", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer}, {run: [go, 1]}, {agent: reviewer}]}}}\n"},
 		{"bad order", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: developer}, {agent: planner}, {agent: reviewer}]}}}\n"},
 		{"bad timeout", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer}, {agent: reviewer}], step_timeout: 0s}}}\n"},
+		{"processor without run", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer, processor: [tool]}, {agent: reviewer}]}}}\n"},
+		{"empty processor", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer}, {run: [go, test], processor: []}, {agent: reviewer}]}}}\n"},
+		{"processor string", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer}, {run: [go, test], processor: tool}, {agent: reviewer}]}}}\n"},
+		{"empty processor executable", "version: 1\nagents: {planner: {engine: pi}, developer: {engine: pi}, reviewer: {engine: claude}}\nworkflows: {feature: {steps: [{agent: planner}, {agent: developer}, {run: [go, test], processor: ['', parse]}, {agent: reviewer}]}}}\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

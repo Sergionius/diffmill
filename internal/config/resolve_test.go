@@ -71,6 +71,20 @@ func TestResolveKeepsSameProviderModelAndOrdersChecks(t *testing.T) {
 	}
 }
 
+func TestResolveCopiesProcessorArgv(t *testing.T) {
+	p := project(string(ProviderPi), string(ProviderPi), string(ProviderClaude), nil)
+	p.Agents.Planner.Model, p.Agents.Developer.Model, p.Agents.Reviewer.Model = str("pi/p"), str("pi/d"), str("claude/r")
+	p.Workflows.Feature.Steps[2].Processor = []string{"parse", "--stable"}
+	got, err := Resolve(ResolveInput{Project: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Workflows.Feature.Steps[2].Processor[0] = "changed"
+	if got.Checks[0].Processor[0] != "parse" {
+		t.Fatal("processor argv was not copied")
+	}
+}
+
 func TestResolveNoYAMLRequiresModels(t *testing.T) {
 	p, d, r := "pi/p", "pi/d", "claude/r"
 	got, err := Resolve(ResolveInput{CLI: CLIOverrides{PlannerModel: &p, DeveloperModel: &d, ReviewerModel: &r}})

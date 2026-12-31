@@ -20,9 +20,10 @@ var (
 )
 
 type TrustRecord struct {
-	Version int    `json:"version"`
-	Root    string `json:"root"`
-	SHA256  string `json:"sha256"`
+	Version    int    `json:"version"`
+	Root       string `json:"root"`
+	SHA256     string `json:"sha256"`
+	SourceTree string `json:"source_tree,omitempty"`
 }
 
 // TrustStore keeps approval records outside the repository. The record name is
@@ -47,6 +48,14 @@ func (s TrustStore) Path(root string) string {
 }
 
 func (s TrustStore) Trusted(root, hash string) (bool, error) {
+	return s.trusted(root, hash, "")
+}
+
+func (s TrustStore) TrustedWithSourceTree(root, hash, sourceTree string) (bool, error) {
+	return s.trusted(root, hash, sourceTree)
+}
+
+func (s TrustStore) trusted(root, hash, sourceTree string) (bool, error) {
 	canonical, err := CanonicalRoot(root)
 	if err != nil {
 		return false, err
@@ -61,13 +70,21 @@ func (s TrustStore) Trusted(root, hash string) (bool, error) {
 		}
 		return false, err
 	}
-	if data.Version != TrustVersion || data.Root != canonical || data.SHA256 != hash {
+	if data.Version != TrustVersion || data.Root != canonical || data.SHA256 != hash || data.SourceTree != sourceTree {
 		return false, ErrTrustMismatch
 	}
 	return true, nil
 }
 
 func (s TrustStore) Save(root, hash string) error {
+	return s.save(root, hash, "")
+}
+
+func (s TrustStore) SaveWithSourceTree(root, hash, sourceTree string) error {
+	return s.save(root, hash, sourceTree)
+}
+
+func (s TrustStore) save(root, hash, sourceTree string) error {
 	canonical, err := CanonicalRoot(root)
 	if err != nil {
 		return err
@@ -78,7 +95,7 @@ func (s TrustStore) Save(root, hash string) error {
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
-	record := TrustRecord{Version: TrustVersion, Root: canonical, SHA256: hash}
+	record := TrustRecord{Version: TrustVersion, Root: canonical, SHA256: hash, SourceTree: sourceTree}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode trust record: %w", err)

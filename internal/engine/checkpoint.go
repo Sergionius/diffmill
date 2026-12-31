@@ -102,6 +102,7 @@ type RunConfig struct {
 	ConfigVersion        int           `json:"config_version,omitempty"`
 	ChecksFingerprint    string        `json:"checks_fingerprint"`
 	CheckCount           int           `json:"check_count"`
+	ProcessorSourceTree  string        `json:"processor_source_tree,omitempty"`
 }
 
 func NewRunConfig(task, planner, developer, reviewer string, maxFixes int, checks []CheckSpec) (RunConfig, error) {
@@ -168,12 +169,39 @@ func validSHA256(value string) bool {
 	return err == nil
 }
 
-// ChecksFingerprint hashes a canonical JSON array of {name, argv} values. JSON
-// arrays preserve command boundaries, empty arguments, and declaration order.
+// ChecksFingerprint hashes a canonical JSON array of check identities. When
+// no processor is configured it retains the M4 {name, argv} encoding exactly.
 func ChecksFingerprint(checks []CheckSpec) (string, error) {
+	withProcessor := false
+	for _, check := range checks {
+		if len(check.Processor) > 0 {
+			withProcessor = true
+			break
+		}
+	}
+	if !withProcessor {
+		canonical := make([]struct {
+			Name string   `json:"name"`
+			Argv []string `json:"argv"`
+		}, len(checks))
+		for i, check := range checks {
+			if strings.TrimSpace(check.Name) == "" || len(check.Argv) == 0 {
+				return "", fmt.Errorf("invalid check %d", i+1)
+			}
+			canonical[i].Name = check.Name
+			canonical[i].Argv = append([]string(nil), check.Argv...)
+		}
+		data, err := json.Marshal(canonical)
+		if err != nil {
+			return "", fmt.Errorf("encode checks: %w", err)
+		}
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:]), nil
+	}
 	canonical := make([]struct {
-		Name string   `json:"name"`
-		Argv []string `json:"argv"`
+		Name      string   `json:"name"`
+		Argv      []string `json:"argv"`
+		Processor []string `json:"processor,omitempty"`
 	}, len(checks))
 	for i, check := range checks {
 		if strings.TrimSpace(check.Name) == "" || len(check.Argv) == 0 {
@@ -181,6 +209,7 @@ func ChecksFingerprint(checks []CheckSpec) (string, error) {
 		}
 		canonical[i].Name = check.Name
 		canonical[i].Argv = append([]string(nil), check.Argv...)
+		canonical[i].Processor = append([]string(nil), check.Processor...)
 	}
 	data, err := json.Marshal(canonical)
 	if err != nil {

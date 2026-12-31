@@ -1021,6 +1021,9 @@ func validateCheckSpecs(checks []CheckSpec) error {
 		if strings.TrimSpace(spec.Argv[0]) == "" {
 			return fmt.Errorf("invalid check command %s: program name is required", label)
 		}
+		if len(spec.Processor) > 0 {
+			return fmt.Errorf("evidence processor mode is not connected")
+		}
 		for _, arg := range spec.Argv[1:] {
 			if arg == "" {
 				return fmt.Errorf("invalid check command %s: arguments must not be empty", label)

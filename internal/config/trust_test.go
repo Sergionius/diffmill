@@ -36,6 +36,24 @@ func TestTrustStoreRoundTripAndIsolation(t *testing.T) {
 	}
 }
 
+func TestTrustStoreSourceTreeIsPartOfEvidenceTrust(t *testing.T) {
+	root := t.TempDir()
+	store := NewTrustStore(filepath.Join(t.TempDir(), "trust"))
+	hash := strings.Repeat("a", 64)
+	if err := store.SaveWithSourceTree(root, hash, "tree-a"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.TrustedWithSourceTree(root, hash, "tree-a"); err != nil || !ok {
+		t.Fatalf("trusted=%v err=%v", ok, err)
+	}
+	if ok, _ := store.TrustedWithSourceTree(root, hash, "tree-b"); ok {
+		t.Fatal("changed source tree retained trust")
+	}
+	if ok, _ := store.Trusted(root, hash); ok {
+		t.Fatal("legacy trust unexpectedly accepted evidence trust")
+	}
+}
+
 func TestTrustStoreRejectsUnsafeRecord(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(t.TempDir(), "trust")

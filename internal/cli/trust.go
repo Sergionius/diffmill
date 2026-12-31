@@ -18,13 +18,20 @@ var (
 )
 
 type TrustDetails struct {
-	Project   string
-	Config    string
-	Hash      string
-	MaxFixes  int
-	StepLimit string
-	Agents    []TrustAgent
-	Checks    [][]string
+	Project      string
+	Config       string
+	Hash         string
+	SourceTree   string
+	MaxFixes     int
+	StepLimit    string
+	Agents       []TrustAgent
+	Checks       [][]string
+	CheckDetails []TrustCheck
+}
+
+type TrustCheck struct {
+	Command   []string
+	Processor []string
 }
 
 type TrustAgent struct{ Role, Engine, Model string }
@@ -39,7 +46,14 @@ type TrustIO struct {
 // snapshot. It never trusts a project merely because its contents match a
 // record for another canonical root.
 func EnsureTrusted(ctx context.Context, store config.TrustStore, snapshot config.Snapshot, details TrustDetails, ioSet TrustIO) error {
-	if ok, err := store.Trusted(details.Project, snapshot.Hash()); err == nil && ok {
+	var trusted bool
+	var trustErr error
+	if details.SourceTree != "" {
+		trusted, trustErr = store.TrustedWithSourceTree(details.Project, snapshot.Hash(), details.SourceTree)
+	} else {
+		trusted, trustErr = store.Trusted(details.Project, snapshot.Hash())
+	}
+	if trusted && trustErr == nil {
 		return nil
 	}
 	if !ioSet.Interactive || ioSet.In == nil || ioSet.Out == nil {
@@ -70,7 +84,13 @@ func EnsureTrusted(ctx context.Context, store config.TrustStore, snapshot config
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := store.Save(details.Project, snapshot.Hash()); err != nil {
+	var saveErr error
+	if details.SourceTree != "" {
+		saveErr = store.SaveWithSourceTree(details.Project, snapshot.Hash(), details.SourceTree)
+	} else {
+		saveErr = store.Save(details.Project, snapshot.Hash())
+	}
+	if err := saveErr; err != nil {
 		return fmt.Errorf("save project trust: %w", err)
 	}
 	return nil
@@ -85,11 +105,32 @@ func printTrustPrompt(w io.Writer, d TrustDetails) {
 	}
 	fmt.Fprintf(w, "\nLimits: max_fixes=%d step_timeout=%s\n", d.MaxFixes, quote(d.StepLimit))
 	fmt.Fprintln(w, "\nProject checks:")
-	if len(d.Checks) == 0 {
+	if len(d.CheckDetails) > 0 {
+		for _, check := range d.CheckDetails {
+			mode := "strict"
+			if len(check.Processor) > 0 {
+				mode = "baseline"
+			}
+			fmt.Fprintf(w, "  %s\n     mode: %s\n", quoteArgv(check.Command), mode)
+			if len(check.Processor) > 0 {
+				fmt.Fprintf(w, "     processor: %s\n", quoteArgv(check.Processor))
+			}
+		}
+	} else if len(d.Checks) == 0 {
 		fmt.Fprintln(w, "  (none)")
 	} else {
 		for _, argv := range d.Checks {
 			fmt.Fprintf(w, "  %s\n", quoteArgv(argv))
+		}
+	}
+	if len(d.CheckDetails) > 0 {
+		for _, check := range d.CheckDetails {
+			if len(check.Processor) > 0 {
+				fmt.Fprintln(w, "\nBaseline-enabled checks run before implementation.")
+				fmt.Fprintln(w, "Processors receive the complete check stdout/stderr.")
+				fmt.Fprintln(w, "A successful run may finish as accepted_with_baseline when only baseline errors remain.")
+				break
+			}
 		}
 	}
 	fmt.Fprintln(w, "\nThese commands will run with your user permissions.")

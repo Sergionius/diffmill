@@ -573,10 +573,11 @@ func TestRunValidatesCheckSpecsBeforeExecutors(t *testing.T) {
 		{{Name: "fmt"}},
 		{{Name: "fmt", Argv: []string{"  "}}},
 		{{Name: "fmt", Argv: []string{"go", "test", ""}}},
+		{{Name: "fmt", Argv: []string{"go", "test"}, Processor: []string{"parse"}}},
 	} {
 		deps.Checks = checks
 		result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.DefaultPolicy()}, deps)
-		if result.State != domain.Failed || !strings.HasPrefix(result.Reason, "invalid check command") || plannerCalled {
+		if result.State != domain.Failed || (checks[0].Processor == nil && !strings.HasPrefix(result.Reason, "invalid check command")) || (checks[0].Processor != nil && result.Reason != "evidence processor mode is not connected") || plannerCalled {
 			t.Fatalf("checks=%+v result=%+v plannerCalled=%v", checks, result, plannerCalled)
 		}
 	}

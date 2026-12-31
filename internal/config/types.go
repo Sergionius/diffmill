@@ -38,8 +38,9 @@ type GlobalConfig struct {
 }
 
 type Step struct {
-	Agent string   `yaml:"agent,omitempty"`
-	Run   []string `yaml:"run,omitempty"`
+	Agent     string   `yaml:"agent,omitempty"`
+	Run       []string `yaml:"run,omitempty"`
+	Processor []string `yaml:"processor,omitempty"`
 }
 
 type FeatureConfig struct {
