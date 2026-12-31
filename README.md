@@ -14,7 +14,19 @@ Each role starts a fresh session. The engine verifies that checks and approval r
 
 ## Install
 
-From a checkout with Go 1.26+ and Git:
+With Homebrew on macOS or Linux:
+
+```sh
+brew install sergionius/tap/diffmill
+```
+
+With Go 1.26+:
+
+```sh
+go install github.com/Sergionius/diffmill/cmd/diffmill@latest
+```
+
+Or from a local checkout:
 
 ```sh
 go install ./cmd/diffmill
@@ -25,7 +37,7 @@ Ensure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when unset) is on your `PATH
 
 ## Quick start
 
-1. Install and authenticate your chosen provider CLIs. Run `diffmill doctor` to check executable discovery. Start in a clean Git repository with at least one commit.
+1. Install Git and authenticate your chosen provider CLIs. Run `diffmill doctor` to check executable discovery. Start in a clean Git repository with at least one commit.
 2. Run `diffmill init --detect`. Set all three models in [global configuration](#global-configuration) or copy the `agents` block into `diffmill.yaml`. Review the detected checks or add your own. Run `diffmill config validate`.
 3. Choose how to store the new file. **An untracked `diffmill.yaml` blocks trust.** Commit it for the team, or keep it local by running the following from the repository root:
 

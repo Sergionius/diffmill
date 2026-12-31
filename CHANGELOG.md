@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 — Unreleased
+## 0.1.0 — 2026-12-31
 
-First public release candidate for macOS and Linux.
+First public release for macOS and Linux.
 
 - Run a feature through planning, implementation, checks and independent review, with a bounded fix loop.
 - Configure Pi, Claude Code, Codex CLI, Oh My Pi and OpenCode per role. Validate project commands and approve their configuration before execution.

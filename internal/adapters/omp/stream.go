@@ -44,7 +44,12 @@ func (s *stream) record(line []byte) error {
 	}
 	typ, _ := event["type"].(string)
 	switch typ {
-	case "ready", "available_commands_update", "response", "session_settled":
+	case "response":
+		if event["command"] == "prompt" && event["success"] != true {
+			s.terminal = providerError(event, "Oh My Pi prompt was not accepted")
+		}
+		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
+	case "ready", "available_commands_update", "session_settled":
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "tool_execution_start":
 		if s.progress != nil {

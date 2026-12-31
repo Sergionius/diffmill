@@ -75,6 +75,46 @@ func TestAdapterRejectsExitZeroWithoutFinalAndNonZero(t *testing.T) {
 	}
 }
 
+func TestRPCStdinLifetime(t *testing.T) {
+	// The child must observe an open pipe before the last event and EOF
+	// afterwards. Use an explicit descriptor for the background reader.
+	for _, tc := range []struct{ name, first, last string }{
+		{"agent first", `{"type":"agent_end","isTerminal":true}`, `{"type":"prompt_result","status":"completed"}`},
+		{"prompt first", `{"type":"prompt_result","status":"completed"}`, `{"type":"agent_end","isTerminal":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "omp")
+			script := `#!/bin/sh
+IFS= read -r request || exit 8
+exec 3<&0
+(cat <&3 >/dev/null && touch eof) &
+reader=$!
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}}' '` + tc.first + `'
+sleep 0.1
+[ ! -e eof ] || exit 9
+printf '%s\n' '` + tc.last + `'
+wait "$reader" || exit 10
+[ -e eof ] || exit 11
+`
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			got, err := New(path, ompRunner()).call(t.Context(), t.TempDir(), "task", readOnlyTools)
+			if err != nil || got != "done" {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+func TestRPCRejectedPromptClosesStdin(t *testing.T) {
+	path := ompScript(t, `{"type":"response","command":"prompt","success":false}`, "cat >/dev/null")
+	_, err := New(path, ompRunner()).call(t.Context(), t.TempDir(), "task", readOnlyTools)
+	if err == nil || !strings.Contains(err.Error(), "not accepted") {
+		t.Fatal(err)
+	}
+}
+
 func TestAdapterCancellation(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "sleeping-omp")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 2\n"), 0o700); err != nil {

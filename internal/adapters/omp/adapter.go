@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 
 	"github.com/Sergionius/diffmill/internal/adapters/process"
 	"github.com/Sergionius/diffmill/internal/adapters/prompts"
@@ -114,6 +116,10 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, tools string) (strin
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStreamWithModel(a.model, activity)
 	parsed.progress = engine.ProgressSink(ctx)
+	// OMP treats stdin EOF as a shutdown request. Keep the RPC channel open
+	// until both final events arrive, regardless of their order.
+	done := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(done) })
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
 		Args:       ompArgs(a.model, tools),
@@ -121,20 +127,32 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, tools string) (strin
 		Activity:   activity,
 		Watchdog:   true,
 		Stdin: process.StdinSpec{
-			Mode: process.StdinRequired,
-			Data: append(command, '\n'),
+			Mode:     process.StdinRequired,
+			KeepOpen: true,
+			OnOpenContext: func(runCtx context.Context, stdin io.WriteCloser) error {
+				if _, err := stdin.Write(append(command, '\n')); err != nil {
+					return fmt.Errorf("write Oh My Pi prompt: %w", err)
+				}
+				select {
+				case <-done:
+				case <-runCtx.Done():
+				}
+				return nil
+			},
 		},
-		StdoutRecord: func(line []byte) error { return parsed.record(line) },
+		StdoutRecord: func(line []byte) error {
+			if err := parsed.record(line); err != nil {
+				return err
+			}
+			if parsed.terminal != nil || (parsed.agentDone && parsed.promptDone) {
+				finish()
+			}
+			return nil
+		},
 	})
 	close(activity)
 	if result.TechnicalError != nil {
 		return "", ompProcessError(result.TechnicalError)
-	}
-	if result.Stdin.TechnicalError != nil || !result.Stdin.Complete {
-		if result.Stdin.TechnicalError != nil {
-			return "", fmt.Errorf("Oh My Pi stdin: %w", result.Stdin.TechnicalError)
-		}
-		return "", errors.New("Oh My Pi prompt was not fully transmitted")
 	}
 	if result.ExitKind != process.ExitNormal || result.ExitCode != 0 {
 		return "", fmt.Errorf("Oh My Pi process ended with %s (exit %d)", exitKind(result.ExitKind), result.ExitCode)
