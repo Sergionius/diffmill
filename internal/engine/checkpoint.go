@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -157,7 +158,7 @@ func NewM5RunConfig(task, planner, developer, reviewer, plannerModel, developerM
 	}
 	for _, check := range checks {
 		if len(check.Processor) > 0 {
-			if sourceTree == "" || !validSHA256(sourceTree) {
+			if sourceTree == "" || !validGitObjectID(sourceTree) {
 				return RunConfig{}, errors.New("invalid processor source tree")
 			}
 			config.EvidenceEnabled = true
@@ -188,7 +189,7 @@ func ValidateRunConfig(config RunConfig) error {
 		return errors.New("missing checks fingerprint")
 	}
 	if config.EvidenceEnabled {
-		if config.EvidenceContractVersion != EvidenceContractVersion || !validSHA256(config.ProcessorSourceTree) {
+		if config.EvidenceContractVersion != EvidenceContractVersion || !validGitObjectID(config.ProcessorSourceTree) {
 			return errors.New("invalid evidence configuration")
 		}
 	} else if config.EvidenceContractVersion != 0 || config.ProcessorSourceTree != "" {
@@ -199,6 +200,14 @@ func ValidateRunConfig(config RunConfig) error {
 
 func validSHA256(value string) bool {
 	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func validGitObjectID(value string) bool {
+	if len(value) != sha1.Size*2 && len(value) != sha256.Size*2 {
 		return false
 	}
 	_, err := hex.DecodeString(value)
