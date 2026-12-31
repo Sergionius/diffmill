@@ -50,6 +50,26 @@ func (s *SQLiteStore) PurgeFinished(ctx context.Context, now time.Time, retentio
 			return fmt.Errorf("delete expired run: %w", err)
 		}
 	}
+	if err := purgeProcessorSources(s.layout.ProcessorSources); err != nil {
+		return err
+	}
+	return nil
+}
+
+func purgeProcessorSources(root string) error {
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(root, entry.Name())
+		if err := removePrivateTree(path); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

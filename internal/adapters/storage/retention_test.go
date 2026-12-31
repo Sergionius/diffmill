@@ -55,4 +55,17 @@ func TestPurgeFinishedUsesControlledTimeAndKeepsActiveRuns(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(layout.Runs, string(active))); err != nil {
 		t.Fatal(err)
 	}
+	staleSource := filepath.Join(layout.ProcessorSources, "source-stale")
+	if err := os.Mkdir(staleSource, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleSource, "processor"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PurgeFinished(ctx, time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC), 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleSource); !os.IsNotExist(err) {
+		t.Fatalf("stale processor source retained: %v", err)
+	}
 }

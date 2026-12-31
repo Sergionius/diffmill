@@ -16,7 +16,10 @@ func testLayout(t *testing.T) Layout {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return Layout{Root: root, Dir: dir, StateDB: filepath.Join(dir, StateDBName), WorkspaceLock: filepath.Join(dir, WorkspaceLockName), Runs: filepath.Join(root, RunsDirName)}
+	if err := os.Mkdir(filepath.Join(dir, ProcessorSourcesDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Layout{Root: root, Dir: dir, StateDB: filepath.Join(dir, StateDBName), WorkspaceLock: filepath.Join(dir, WorkspaceLockName), Runs: filepath.Join(dir, RunsDirName), ProcessorSources: filepath.Join(dir, ProcessorSourcesDirName)}
 }
 
 func TestSQLiteCheckCountMigration(t *testing.T) {

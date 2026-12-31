@@ -13,21 +13,23 @@ import (
 )
 
 const (
-	DiffmillDirName   = ".diffmill"
-	StateDBName       = "state.db"
-	WorkspaceLockName = "workspace.lock"
-	RunsDirName       = "runs"
+	DiffmillDirName         = ".diffmill"
+	StateDBName             = "state.db"
+	WorkspaceLockName       = "workspace.lock"
+	RunsDirName             = "runs"
+	ProcessorSourcesDirName = "processor-sources"
 )
 
 // Layout is the repository-local, private Diffmill storage layout. Root is
 // canonical and all other paths are derived from it; callers must not accept
 // user-provided paths for these locations.
 type Layout struct {
-	Root          string
-	Dir           string
-	StateDB       string
-	WorkspaceLock string
-	Runs          string
+	Root             string
+	Dir              string
+	StateDB          string
+	WorkspaceLock    string
+	Runs             string
+	ProcessorSources string
 }
 
 // NewLayout derives the storage paths without creating anything.
@@ -52,9 +54,10 @@ func NewLayout(root string) (Layout, error) {
 	dir := filepath.Join(canonical, DiffmillDirName)
 	return Layout{
 		Root: canonical, Dir: dir,
-		StateDB:       filepath.Join(dir, StateDBName),
-		WorkspaceLock: filepath.Join(dir, WorkspaceLockName),
-		Runs:          filepath.Join(dir, RunsDirName),
+		StateDB:          filepath.Join(dir, StateDBName),
+		WorkspaceLock:    filepath.Join(dir, WorkspaceLockName),
+		Runs:             filepath.Join(dir, RunsDirName),
+		ProcessorSources: filepath.Join(dir, ProcessorSourcesDirName),
 	}, nil
 }
 
@@ -89,6 +92,9 @@ func (l Layout) Prepare() error {
 		return err
 	}
 	if err := ensurePrivateDirectory(l.Runs); err != nil {
+		return err
+	}
+	if err := ensurePrivateDirectory(l.ProcessorSources); err != nil {
 		return err
 	}
 	if err := validateKnownEntries(l); err != nil {
@@ -139,7 +145,7 @@ func validateKnownEntries(l Layout) error {
 		if err != nil {
 			return err
 		}
-		if path == l.Dir || path == l.Runs {
+		if path == l.Dir || path == l.Runs || path == l.ProcessorSources {
 			return nil
 		}
 		rel, err := filepath.Rel(l.Dir, path)
@@ -162,7 +168,7 @@ func validateKnownEntries(l Layout) error {
 			}
 			return nil
 		}
-		if strings.HasPrefix(rel, RunsDirName+string(filepath.Separator)) {
+		if strings.HasPrefix(rel, RunsDirName+string(filepath.Separator)) || strings.HasPrefix(rel, ProcessorSourcesDirName+string(filepath.Separator)) {
 			if entry.IsDir() {
 				return nil
 			}

@@ -16,13 +16,13 @@ func TestPrepareCreatesPrivateRepositoryLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if layout.Dir != filepath.Join(canonical, ".diffmill") || layout.Runs != filepath.Join(canonical, ".diffmill", "runs") {
+	if layout.Dir != filepath.Join(canonical, ".diffmill") || layout.Runs != filepath.Join(canonical, ".diffmill", "runs") || layout.ProcessorSources != filepath.Join(canonical, ".diffmill", "processor-sources") {
 		t.Fatalf("unexpected layout: %+v", layout)
 	}
 	if err := layout.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{layout.Dir, layout.Runs} {
+	for _, path := range []string{layout.Dir, layout.Runs, layout.ProcessorSources} {
 		info, err := os.Lstat(path)
 		if err != nil {
 			t.Fatal(err)

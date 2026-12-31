@@ -28,6 +28,20 @@ type Processor interface {
 	Process(context.Context, ProcessorRequest) (ProcessorResult, error)
 }
 
+// ProcessorSource materializes the immutable project tree used to resolve and
+// execute project-owned processors. Implementations must not use the mutable
+// working copy or the repository's real Git index.
+type ProcessorSource interface {
+	Acquire(context.Context, Baseline) (ProcessorCopy, error)
+}
+
+// ProcessorCopy is a short-lived, private materialization of the baseline
+// tree. Callers must close it on every path; Close is idempotent.
+type ProcessorCopy interface {
+	Workdir() string
+	Close() error
+}
+
 // Comparison is the typed result of comparing the original baseline with one
 // already captured snapshot: the full diff text and the changed paths. The
 // paths are reported by the adapter in machine-readable form, never parsed
@@ -105,12 +119,13 @@ type ResumeArtifactStore interface {
 }
 
 type Dependencies struct {
-	Planner   Planner
-	Developer Developer
-	Reviewer  Reviewer
-	Checker   Checker
-	Workspace Workspace
-	Checks    []CheckSpec
+	Planner         Planner
+	Developer       Developer
+	Reviewer        Reviewer
+	Checker         Checker
+	ProcessorSource ProcessorSource
+	Workspace       Workspace
+	Checks          []CheckSpec
 	// Persistence is optional for the in-memory M2 engine and is supplied by
 	// production composition once durable runs are enabled.
 	Persistence RunPersistence
