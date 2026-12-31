@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/adapters/git"
 	"github.com/Sergionius/diffmill/internal/config"
@@ -99,7 +100,9 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		return 0
 	}
 	worktreePath := ""
+	var runStarted time.Time
 	if options.Command == "run" {
+		runStarted = time.Now()
 		prepared, preparedRoot, prepareErr := PrepareIsolatedRun(ctx, options, workdir, stdin)
 		if prepareErr != nil {
 			path := IsolationWorktreePath(prepareErr)
@@ -188,18 +191,24 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	if options.JSON {
 		errOut = io.Discard
 	}
+	ctx, live := startProgress(ctx, errOut, options, deps)
 	result := Foreground(ctx, options, workdir, deps, errOut, func(id engine.RunID) {
-		if !options.JSON {
+		if !options.JSON && !options.Quiet {
 			fmt.Fprintf(out, "run: %s\n", id)
 		}
 	})
+	live.stop()
 	if options.JSON {
 		return jsonResultWithPath(out, result, worktreePath)
 	}
 	if worktreePath != "" {
 		fmt.Fprintln(out, "worktree: "+worktreePath)
 	}
-	fmt.Fprint(out, Report(result))
+	result = live.compact(out, options.Quiet, result)
+	if live != nil && live.tty && terminal(out) {
+		result.RunID = "" // already printed before planning
+	}
+	fmt.Fprint(out, ReportRun(result, time.Since(runStarted)))
 	return ExitCode(result.State)
 }
 
@@ -213,8 +222,8 @@ Usage:
   diffmill preflight [--json]
   diffmill trust
   diffmill schema [--json]
-  diffmill run feature <task> [--detach] [--isolated] [--json]
-  diffmill run feature --task-file PATH|- [--detach] [--isolated] [--json]
+  diffmill run feature <task> [--detach] [--isolated] [--quiet | --verbose | --json]
+  diffmill run feature --task-file PATH|- [--detach] [--isolated] [--quiet | --verbose | --json]
       [--planner pi|claude|codex|omp|opencode]
       [--developer pi|claude|codex|omp|opencode]
       [--reviewer pi|claude|codex|omp|opencode]
@@ -223,10 +232,10 @@ Usage:
       [--check 'command [args...]']...
   diffmill status [run-id] [--wait] [--timeout 30s] [--json]
   diffmill stop <run-id> [--json]
-  diffmill logs <run-id> [--attempt N] [--tail N] [--json]
+  diffmill logs <run-id> [--attempt N] [--tail N] [--follow | --json]
   diffmill history [--json]
   diffmill recover <run-id> [--json]
-  diffmill resume <run-id> [--continue-partial] [--json]
+  diffmill resume <run-id> [--continue-partial] [--detach] [--quiet | --verbose | --json]
       [--check 'command [args...]']...
 
 Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured

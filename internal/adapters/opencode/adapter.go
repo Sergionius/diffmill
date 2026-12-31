@@ -103,6 +103,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, agent string) (strin
 	}
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStreamWithModel(a.model, activity)
+	parsed.progress = engine.ProgressSink(ctx)
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
 		// A run without --continue or --session creates a fresh session. The

@@ -79,7 +79,7 @@ func (s *runState) baselineStage(ctx context.Context) (Result, bool) {
 		var invocation InvocationID
 		if p := s.persistent(); p != nil {
 			var err error
-			invocation, err = p.begin(ctx, StageBaseline, 1, 0)
+			invocation, err = p.beginNumbered(ctx, StageBaseline, 1, 0, index+1)
 			if err != nil {
 				return persistenceFailure(ctx, err), true
 			}
@@ -126,19 +126,10 @@ func (s *runState) baselineStage(ctx context.Context) (Result, bool) {
 				next = ActionImplement
 			}
 			checkpoint := s.checkpoint(next, OutcomeConfirmed)
-			if err := p.completeEvidence(ctx, invocation, checkpoint, []EvidenceRecord{record}); err != nil {
+			if err := p.completeWithEvidence(ctx, invocation, checkpoint, []EvidenceRecord{record}); err != nil {
 				return persistenceFailure(ctx, err), true
 			}
 		}
 	}
 	return Result{}, false
-}
-
-func (p *persistenceState) completeEvidence(ctx context.Context, invocation InvocationID, checkpoint Checkpoint, evidence []EvidenceRecord) error {
-	checkpoint.ContractVersion = ContractVersion
-	if err := p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: InvocationConfirmed, Outcome: OutcomeConfirmed, Checkpoint: checkpoint, Evidence: evidence}); err != nil {
-		return err
-	}
-	p.state.pendingInvocation = false
-	return nil
 }

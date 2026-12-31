@@ -644,7 +644,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 		var checkInvocation InvocationID
 		if p := s.persistent(); p != nil {
 			var beginErr error
-			checkInvocation, beginErr = p.begin(ctx, StageCheck, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+			checkInvocation, beginErr = p.beginNumbered(ctx, StageCheck, LogicalAttempt(s.fixes+1), FixNumber(s.fixes), index+1)
 			if beginErr != nil {
 				return nil, nil, persistenceFailure(ctx, beginErr), true
 			}

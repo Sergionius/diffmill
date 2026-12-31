@@ -3,10 +3,41 @@ package cli
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
+
+func TestReportRunFormatsDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		duration time.Duration
+		want     string
+	}{
+		{"zero", 0, "duration: 0m 0s"},
+		{"fractional second", 999 * time.Millisecond, "duration: 0m 0s"},
+		{"minute", time.Minute, "duration: 1m 0s"},
+		{"eighty three seconds", 83 * time.Second, "duration: 1m 23s"},
+		{"over an hour", time.Hour + 2*time.Minute + 3*time.Second, "duration: 62m 3s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ReportRun(engine.Result{State: domain.Accepted}, tc.duration)
+			if !strings.Contains(got, tc.want) || strings.Count(got, "duration:") != 1 {
+				t.Fatalf("report=%q, want %q once", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReportRunIncludesDurationOnceForTerminalStates(t *testing.T) {
+	for _, state := range []domain.State{domain.Accepted, domain.AcceptedWithBaseline, domain.Rejected, domain.Failed, domain.Unverified, domain.Interrupted} {
+		got := ReportRun(engine.Result{State: state}, 83*time.Second)
+		if strings.Count(got, "duration: 1m 23s") != 1 {
+			t.Errorf("state=%s report=%q", state, got)
+		}
+	}
+}
 
 func TestReportDoesNotLeakDiagnostics(t *testing.T) {
 	result := engine.Result{

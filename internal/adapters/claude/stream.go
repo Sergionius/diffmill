@@ -16,6 +16,7 @@ type stream struct {
 	result        bool
 	terminal      error
 	activity      chan<- process.ActivityEvent
+	progress      func(engine.Progress)
 	tools         map[string]bool
 }
 
@@ -101,6 +102,12 @@ func (s *stream) recordAssistant(event map[string]any) error {
 				return err
 			}
 		case "tool_use":
+			if s.progress != nil {
+				tool, _ := item["name"].(string)
+				input, _ := item["input"].(map[string]any)
+				path, _ := input["file_path"].(string)
+				s.progress(engine.Progress{Tool: strings.ToLower(tool), Path: path})
+			}
 			id, _ := item["id"].(string)
 			if id != "" {
 				s.tools[id] = true

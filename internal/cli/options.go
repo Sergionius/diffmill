@@ -40,6 +40,8 @@ type Options struct {
 	RunID           engine.RunID
 	Attempt         int
 	Tail            int
+	Follow          bool
+	Quiet, Verbose  bool
 	ContinuePartial bool
 	Detect          bool
 	Task            string
@@ -131,6 +133,12 @@ func ParseOptions(args []string) (Options, error) {
 			return Options{}, fmt.Errorf("invalid run ID")
 		}
 		for i := 2; i < len(args); i++ {
+			if args[i] == "--quiet" || args[i] == "--verbose" {
+				if err := opts.setDisplay(args[i]); err != nil {
+					return Options{}, err
+				}
+				continue
+			}
 			if args[i] == "--detach" {
 				if opts.Detach {
 					return Options{}, fmt.Errorf("duplicate --detach")
@@ -205,6 +213,13 @@ func ParseOptions(args []string) (Options, error) {
 				return Options{}, fmt.Errorf("invalid run ID")
 			}
 			for i := 2; i < len(args); i++ {
+				if args[i] == "--follow" {
+					if opts.Follow || opts.JSON {
+						return Options{}, fmt.Errorf("--follow is a text-only flag and may appear once")
+					}
+					opts.Follow = true
+					continue
+				}
 				if (args[i] != "--attempt" && args[i] != "--tail") || i+1 >= len(args) {
 					return Options{}, fmt.Errorf("expected --attempt N or --tail N")
 				}
@@ -253,6 +268,10 @@ func ParseOptions(args []string) (Options, error) {
 	for i := start; i < len(args); i++ {
 		flag := args[i]
 		switch flag {
+		case "--quiet", "--verbose":
+			if err := opts.setDisplay(flag); err != nil {
+				return Options{}, err
+			}
 		case "--detach":
 			if seen[flag] {
 				return Options{}, fmt.Errorf("duplicate --detach")
@@ -356,6 +375,14 @@ func ParseOptions(args []string) (Options, error) {
 		return Options{}, fmt.Errorf("provide exactly one task source: positional task or --task-file PATH|-")
 	}
 	return opts, nil
+}
+
+func (o *Options) setDisplay(flag string) error {
+	if o.Quiet || o.Verbose || o.JSON {
+		return fmt.Errorf("choose only one of --quiet, --verbose or --json")
+	}
+	o.Quiet, o.Verbose = flag == "--quiet", flag == "--verbose"
+	return nil
 }
 
 func extractJSONFlag(args []string) (bool, []string) {

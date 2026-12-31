@@ -19,6 +19,7 @@ type stream struct {
 	terminal      error
 	retrying      bool
 	activity      chan<- process.ActivityEvent
+	progress      func(engine.Progress)
 }
 
 func newStream(requestID string, activity chan<- process.ActivityEvent) *stream {
@@ -57,6 +58,10 @@ func (s *stream) record(line []byte) error {
 		}
 		s.accepted = true
 	case "tool_execution_start":
+		if s.progress != nil {
+			args, _ := event["args"].(map[string]any)
+			s.progress(engine.Progress{Tool: stringField(event, "toolName"), Path: stringField(args, "path")})
+		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: stringField(event, "toolCallId")})
 	case "tool_execution_update":
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
@@ -75,7 +80,12 @@ func (s *stream) record(line []byte) error {
 			case "stop", "completed":
 				s.final = messageText(message)
 			case "toolUse":
-				// Intermediate text is not a result.
+				// Only visible text blocks, never thinking or tool payloads.
+				if s.progress != nil {
+					if text := messageText(message); text != "" {
+						s.progress(engine.Progress{Message: text})
+					}
+				}
 			case "error":
 				s.terminal = errors.New("Pi assistant failed")
 			default:

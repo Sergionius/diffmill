@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -137,10 +138,39 @@ func TestRunWarnsAboutSkippedChecksBeforePlanning(t *testing.T) {
 	if strings.Count(errOut.String(), "checks: skipped") != 1 {
 		t.Fatalf("errOut=%q", errOut.String())
 	}
-	if !strings.Contains(out.String(), "state: unverified") {
+	if !strings.Contains(out.String(), "state: unverified") || !strings.Contains(out.String(), "duration: ") {
 		t.Fatalf("report=%q", out.String())
 	}
 	if len(reviewed.Checks) != 1 || !reviewed.Checks[0].Skipped {
 		t.Fatalf("review checks=%+v", reviewed.Checks)
+	}
+}
+
+func TestRunJSONOmitsDurationAndAdditionalReportText(t *testing.T) {
+	var out, errOut bytes.Buffer
+	workspace := &fakeWorkspace{}
+	deps := engine.Dependencies{
+		Planner: fnPlanner(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.PlanResult{Plan: "plan"}, nil
+		}),
+		Developer: fnDeveloper(func(context.Context, engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			workspace.state = "v1"
+			return engine.DeveloperResult{}, nil
+		}),
+		Reviewer: fnReviewer(func(context.Context, engine.ReviewRequest) (engine.ReviewResult, error) {
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+		Workspace: workspace,
+	}
+	Run(context.Background(), []string{"run", "feature", "task", "--json"}, t.TempDir(), "test", &out, &errOut, deps)
+	var response map[string]any
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+		t.Fatalf("invalid JSON output: %v: %q", err, out.String())
+	}
+	if strings.Contains(out.String(), "duration:") || strings.Contains(out.String(), "state:") || strings.Contains(strings.TrimSpace(out.String()), "\n") {
+		t.Fatalf("JSON output contains text report: %q", out.String())
+	}
+	if strings.Contains(out.String(), `"duration"`) {
+		t.Fatalf("JSON output contains duration field: %q", out.String())
 	}
 }

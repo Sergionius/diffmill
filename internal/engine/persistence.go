@@ -28,6 +28,10 @@ func (s *runState) persistent() *persistenceState {
 }
 
 func (p *persistenceState) begin(ctx context.Context, kind StageKind, attempt LogicalAttempt, fix FixNumber) (InvocationID, error) {
+	return p.beginNumbered(ctx, kind, attempt, fix, 0)
+}
+
+func (p *persistenceState) beginNumbered(ctx context.Context, kind StageKind, attempt LogicalAttempt, fix FixNumber, number int) (InvocationID, error) {
 	invocation, err := persistenceID("invocation")
 	if err != nil {
 		return "", err
@@ -38,25 +42,28 @@ func (p *persistenceState) begin(ctx context.Context, kind StageKind, attempt Lo
 	}
 	p.state.lastInvocation = invocation
 	p.state.pendingInvocation = true
+	if emit := ProgressSink(ctx); emit != nil {
+		emit(Progress{Stage: kind, Status: InvocationStarted, Attempt: int(attempt), CheckNumber: number})
+	}
 	return invocation, nil
 }
 
 func (p *persistenceState) complete(ctx context.Context, invocation InvocationID, status InvocationStatus, outcome WorkflowOutcome, checkpoint Checkpoint) error {
-	checkpoint.ContractVersion = ContractVersion
-	err := p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: status, Outcome: outcome, Checkpoint: checkpoint})
-	if err == nil {
-		p.state.pendingInvocation = false
-	}
-	return err
+	return p.persistResult(ctx, invocation, StageResult{Status: status, Outcome: outcome, Checkpoint: checkpoint})
 }
 
 func (p *persistenceState) completeWithEvidence(ctx context.Context, invocation InvocationID, checkpoint Checkpoint, evidence []EvidenceRecord) error {
-	checkpoint.ContractVersion = ContractVersion
-	err := p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: InvocationConfirmed, Outcome: OutcomeConfirmed, Checkpoint: checkpoint, Evidence: evidence})
-	if err == nil {
-		p.state.pendingInvocation = false
+	return p.persistResult(ctx, invocation, StageResult{Status: InvocationConfirmed, Outcome: OutcomeConfirmed, Checkpoint: checkpoint, Evidence: evidence})
+}
+
+func (p *persistenceState) persistResult(ctx context.Context, invocation InvocationID, result StageResult) error {
+	result.Checkpoint.ContractVersion = ContractVersion
+	if err := p.store.CompleteStage(ctx, p.runID, invocation, result); err != nil {
+		return err
 	}
-	return err
+	p.state.pendingInvocation = false
+	p.state.reportCompletion(ctx, result.Status)
+	return nil
 }
 
 func persistenceID(prefix string) (InvocationID, error) {

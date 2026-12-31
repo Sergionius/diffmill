@@ -124,6 +124,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	command = append(command, '\n')
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStreamWithModel(id, a.model, activity)
+	parsed.progress = engine.ProgressSink(ctx)
 	// Only the stdout worker owns parsed. Validate after both workers join.
 	settled := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(settled) })

@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
+
+func ReportRun(r engine.Result, duration time.Duration) string {
+	return Report(r) + fmt.Sprintf("duration: %dm %ds\n", int(duration/time.Minute), int(duration/time.Second)%60)
+}
 
 func Report(r engine.Result) string {
 	var b strings.Builder

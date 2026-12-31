@@ -170,6 +170,17 @@ Project checks are restored from the unchanged, trusted project file. The saved 
 
 Runs created before M4 remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
 
+## Live progress
+
+Foreground `run feature` and `resume` show timestamped progress on stderr as each stage starts and finishes. A terminal also shows an elapsed-time spinner, tool activity, available file names, Pi's visible intermediate messages and reviewer feedback. Known checks such as `make check` have friendly labels; custom checks are numbered, not echoed. The final report stays on stdout. Set `NO_COLOR=1` to disable color.
+
+- `--quiet`: suppress live updates and print a compact result. Warnings are still shown.
+- `--verbose`: include tool counters and all findings on a terminal. Redirected progress includes tool categories, not free-form messages or file arguments.
+- `--json`: one unchanged machine response, without live updates. Choose one display mode.
+- `diffmill logs RUN_ID --follow --tail 10`: follow persisted stage events, including for a detached run. Ctrl-C stops the viewer, not the run. `--tail` applies only to the initial snapshot. Tool details and comments are transient, not saved in history.
+
+Previews are bounded, strip terminal controls and filter common credential markers. Free-form comments may still contain private project information. Use `--quiet` when sharing a screen. Reasoning blocks, raw tool arguments and process stdout/stderr are not streamed.
+
 ## Agent CLI
 
 Install or link [skills/diffmill](skills/diffmill/SKILL.md) in your client's skills directory. Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first; only the human approves project trust. Use an installed binary or `./bin/diffmill` after `make build`.

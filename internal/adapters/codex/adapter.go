@@ -100,6 +100,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt, sandbox string) (str
 	}
 	activity := make(chan process.ActivityEvent, 32)
 	parsed := newStreamWithModel(a.model, activity)
+	parsed.progress = engine.ProgressSink(ctx)
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
 		Args:       codexArgs(a.model, sandbox),

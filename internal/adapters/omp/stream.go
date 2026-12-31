@@ -19,6 +19,7 @@ type stream struct {
 	promptDone    bool
 	terminal      error
 	activity      chan<- process.ActivityEvent
+	progress      func(engine.Progress)
 	tools         map[string]bool
 }
 
@@ -46,6 +47,12 @@ func (s *stream) record(line []byte) error {
 	case "ready", "available_commands_update", "response", "session_settled":
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "tool_execution_start":
+		if s.progress != nil {
+			tool, _ := event["toolName"].(string)
+			args, _ := event["args"].(map[string]any)
+			path, _ := args["path"].(string)
+			s.progress(engine.Progress{Tool: tool, Path: path})
+		}
 		id, _ := event["toolCallId"].(string)
 		if id != "" {
 			s.tools[id] = true

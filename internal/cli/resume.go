@@ -30,10 +30,12 @@ func runResume(ctx context.Context, options Options, workdir string, out, errOut
 	if options.JSON {
 		errOut = io.Discard
 	}
+	ctx, live := startProgress(ctx, errOut, options, deps)
 	result := ForegroundResume(ctx, options, workdir, deps, errOut)
+	live.stop()
 	if options.JSON {
 		return jsonResult(out, result)
 	}
-	fmt.Fprint(out, Report(result))
+	fmt.Fprint(out, Report(live.compact(out, options.Quiet, result)))
 	return ExitCode(result.State)
 }

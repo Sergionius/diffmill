@@ -16,6 +16,7 @@ type stream struct {
 	turnDone      bool
 	terminal      error
 	activity      chan<- process.ActivityEvent
+	progress      func(engine.Progress)
 	tools         map[string]bool
 }
 
@@ -88,6 +89,9 @@ func (s *stream) recordItem(event map[string]any, started bool) error {
 	id, _ := item["id"].(string)
 	if isToolItem(typ) {
 		if started {
+			if s.progress != nil {
+				s.progress(engine.Progress{Tool: typ})
+			}
 			if id != "" {
 				s.tools[id] = true
 			}

@@ -16,6 +16,7 @@ type stream struct {
 	stepDone      bool
 	terminal      error
 	activity      chan<- process.ActivityEvent
+	progress      func(engine.Progress)
 	tools         map[string]bool
 }
 
@@ -117,6 +118,12 @@ func (s *stream) recordTool(part map[string]any) error {
 	status, _ := state["status"].(string)
 	switch status {
 	case "running", "pending":
+		if s.progress != nil && !s.tools[id] {
+			tool, _ := part["tool"].(string)
+			input, _ := state["input"].(map[string]any)
+			path, _ := input["filePath"].(string)
+			s.progress(engine.Progress{Tool: tool, Path: path})
+		}
 		if id != "" {
 			s.tools[id] = true
 		}
