@@ -89,7 +89,10 @@ func elapsed(d time.Duration) string {
 	if d < time.Second {
 		return fmt.Sprintf("%.1fs", d.Seconds())
 	}
-	return d.Truncate(time.Second).String()
+	if d < time.Minute {
+		return d.Truncate(time.Second).String()
+	}
+	return durationText(d)
 }
 
 func (p *liveProgress) clear() {
@@ -250,16 +253,27 @@ func (p *liveProgress) tool(e engine.Progress) {
 		action = "Writing"
 	case "edit":
 		action = "Editing"
-	case "bash", "command_execution":
-		action = "Running command"
+	case "grep", "rg", "find", "glob", "ls":
+		action = e.Tool
+		if p.tty && e.Pattern != "" {
+			action += fmt.Sprintf(" %q", preview(e.Pattern))
+		}
+	case "bash", "shell", "command_execution":
+		action = "Running shell"
+		if p.tty && e.Command != "" {
+			action = "Running " + commandPreview(e.Command)
+		}
 	case "file_change":
 		action = "Editing files"
 	case "web_search_call":
 		action = "Searching the web"
 	default:
 		action = "Using tool"
+		if p.tty {
+			action = "Using " + preview(e.Tool)
+		}
 	}
-	if p.tty && (e.Tool == "read" || e.Tool == "write" || e.Tool == "edit") && e.Path != "" {
+	if p.tty && e.Path != "" {
 		path := filepath.Clean(e.Path)
 		if !filepath.IsLocal(path) {
 			path = filepath.Base(path)
@@ -272,6 +286,31 @@ func (p *liveProgress) tool(e engine.Progress) {
 	if p.tty || p.verbose {
 		p.line("│", "2", action)
 	}
+}
+
+// Show simple development commands, not arbitrary shell payloads, environment
+// assignments or inline scripts. Never parse by executing the supplied command.
+var simpleCommand = regexp.MustCompile(`^(go|gofmt|git|make|rg|grep|ls|find|pwd|head|tail|wc|cat|diffmill|\./bin/diffmill)( [a-zA-Z0-9_./:*@+-]+| -count=[0-9]+)*$`)
+var executableName = regexp.MustCompile(`^[a-zA-Z0-9_./+-]+$`)
+
+func commandPreview(command string) string {
+	command = strings.TrimSpace(command)
+	if sensitivePreview.MatchString(command) {
+		return "[redacted]"
+	}
+	parts := strings.Split(command, "&&")
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if !simpleCommand.MatchString(part) {
+			words := strings.Fields(part)
+			if len(words) == 0 || !executableName.MatchString(words[0]) {
+				return "[redacted]"
+			}
+			part = filepath.Base(words[0]) + " …"
+		}
+		parts[i] = part
+	}
+	return preview(strings.Join(parts, " && "))
 }
 
 var sensitivePreview = regexp.MustCompile(`(?i)(secret|password|passwd|authorization|cookie|bearer|token|api[_-]?key|private key|sk-[a-z0-9]|gh[pousr]_|://|\.env\b)`)

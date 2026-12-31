@@ -117,7 +117,7 @@ func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) 
 		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model, Effort: e.Planner.Effort},
 		{Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model, Effort: e.Developer.Effort},
 		{Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model, Effort: e.Reviewer.Effort},
-	}, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
+	}, AutoSavePlan: p.Document.Workflows.Feature.AutoSavePlan, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
 	for _, step := range p.Document.Workflows.Feature.Steps {
 		if len(step.Run) > 0 {
 			details.CheckDetails = append(details.CheckDetails, cli.TrustCheck{Command: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
@@ -206,6 +206,12 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 	if resources == nil {
 		resources, err = openProductionStorage(ctx, workdir)
 		if err != nil {
+			return cli.Dependencies{}, nil, err
+		}
+	}
+	if project != nil && project.Document.Workflows.Feature.AutoSavePlan {
+		if err := resources.store.EnablePlanExport(ctx); err != nil {
+			_ = resources.close()
 			return cli.Dependencies{}, nil, err
 		}
 	}

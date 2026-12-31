@@ -44,7 +44,10 @@ func (s *SQLiteStore) SavePlan(ctx context.Context, runID engine.RunID, plan eng
 			return err
 		}
 	}
-	return writeImmutable(path, data)
+	if err := writeImmutable(path, data); err != nil || !s.exportPlans {
+		return err
+	}
+	return s.exportPlan(ctx, runID, plan)
 }
 
 func (s *SQLiteStore) VerifyPlan(ctx context.Context, id engine.RunID, plan engine.PlanArtifact) error {

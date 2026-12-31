@@ -17,6 +17,7 @@ type Progress struct {
 	Verdict                        domain.Verdict
 	Findings                       []string
 	Tool, Path, Message            string
+	Command, Pattern               string // untrusted, terminal previews only
 }
 
 type progressKey struct{}

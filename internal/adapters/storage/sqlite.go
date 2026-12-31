@@ -21,6 +21,7 @@ var ErrNotFound = errors.New("storage record not found")
 // SQLiteStore is the durable Engine persistence adapter. Individual methods
 // use short transactions; no transaction spans an external executor call.
 type SQLiteStore struct {
+	exportPlans  bool
 	db           *sql.DB
 	layout       Layout
 	lock         *WorkspaceLock

@@ -60,7 +60,10 @@ func (s *stream) record(line []byte) error {
 	case "tool_execution_start":
 		if s.progress != nil {
 			args, _ := event["args"].(map[string]any)
-			s.progress(engine.Progress{Tool: stringField(event, "toolName"), Path: stringField(args, "path")})
+			s.progress(engine.Progress{
+				Tool: stringField(event, "toolName"), Path: stringField(args, "path"),
+				Command: stringField(args, "command"), Pattern: stringField(args, "pattern"),
+			})
 		}
 		return s.send(process.ActivityEvent{Kind: process.ActivityToolStarted, ToolID: stringField(event, "toolCallId")})
 	case "tool_execution_update":

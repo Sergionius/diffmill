@@ -52,6 +52,7 @@ type EffectiveConfig struct {
 	Planner             RoleSettings
 	Developer           RoleSettings
 	Reviewer            RoleSettings
+	AutoSavePlan        bool
 	MaxFixes            int
 	StepTimeout         time.Duration
 	Checks              []Check
@@ -124,6 +125,7 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 	}
 	if in.Project != nil {
 		f := in.Project.Workflows.Feature
+		out.AutoSavePlan = f.AutoSavePlan
 		if f.MaxFixes != nil {
 			out.MaxFixes = *f.MaxFixes
 		}

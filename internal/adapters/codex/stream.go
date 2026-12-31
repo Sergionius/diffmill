@@ -90,7 +90,8 @@ func (s *stream) recordItem(event map[string]any, started bool) error {
 	if isToolItem(typ) {
 		if started {
 			if s.progress != nil {
-				s.progress(engine.Progress{Tool: typ})
+				command, _ := item["command"].(string)
+				s.progress(engine.Progress{Tool: typ, Command: command})
 			}
 			if id != "" {
 				s.tools[id] = true

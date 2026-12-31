@@ -4,10 +4,44 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
+
+func TestElapsedSpaces(t *testing.T) {
+	for d, want := range map[time.Duration]string{500 * time.Millisecond: "0.5s", 15 * time.Second: "15s", 80 * time.Second: "1m 20s", time.Hour: "1h 0m 0s", 3723 * time.Second: "1h 2m 3s"} {
+		if got := elapsed(d); got != want {
+			t.Errorf("elapsed(%v)=%q want %q", d, got, want)
+		}
+	}
+}
+
+func TestToolDetailsOnlyInTerminal(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		var out strings.Builder
+		p := liveProgress{out: &out, tty: tty, verbose: true}
+		for _, e := range []engine.Progress{
+			{Tool: "grep", Pattern: "doctor", Path: "cmd"}, {Tool: "ls", Path: "internal"},
+			{Tool: "bash", Command: "gofmt -w a.go && go test -count=1 ./..."},
+			{Tool: "bash", Command: "curl -H 'Authorization: Bearer PRIVATE'"},
+			{Tool: "bash", Command: "python -c 'print(\"PRIVATE\")'"},
+			{Tool: "bash", Command: "git status; echo PRIVATE"},
+			{Tool: "custom_search"},
+		} {
+			p.tool(e)
+		}
+		if strings.Contains(out.String(), "PRIVATE") {
+			t.Fatal(out.String())
+		}
+		for _, want := range []string{`grep "doctor" cmd`, "ls internal", "gofmt -w a.go && go test -count=1 ./...", "custom_search"} {
+			if strings.Contains(out.String(), want) != tty {
+				t.Fatalf("tty=%t: %q", tty, out.String())
+			}
+		}
+	}
+}
 
 func TestLiveReviewFixAndEvidence(t *testing.T) {
 	var out strings.Builder

@@ -106,7 +106,9 @@ func (s *stream) recordAssistant(event map[string]any) error {
 				tool, _ := item["name"].(string)
 				input, _ := item["input"].(map[string]any)
 				path, _ := input["file_path"].(string)
-				s.progress(engine.Progress{Tool: strings.ToLower(tool), Path: path})
+				command, _ := input["command"].(string)
+				pattern, _ := input["pattern"].(string)
+				s.progress(engine.Progress{Tool: strings.ToLower(tool), Path: path, Command: command, Pattern: pattern})
 			}
 			id, _ := item["id"].(string)
 			if id != "" {

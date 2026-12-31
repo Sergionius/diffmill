@@ -1,0 +1,75 @@
+package storage
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	gitadapter "github.com/Sergionius/diffmill/internal/adapters/git"
+	"github.com/Sergionius/diffmill/internal/engine"
+)
+
+// EnablePlanExport is called only after project trust has been verified.
+func (s *SQLiteStore) EnablePlanExport(ctx context.Context) error {
+	if err := s.checkPlanDestination(ctx, "docs/plans/"); err != nil {
+		return err
+	}
+	s.exportPlans = true
+	return nil
+}
+
+func (s *SQLiteStore) checkPlanDestination(ctx context.Context, path string) error {
+	ignored, err := (gitadapter.Workspace{}).IsIgnored(ctx, s.layout.Root, path)
+	if err != nil || !ignored {
+		return fmt.Errorf("auto_save_plan requires a Git-ignored /docs/plans/ directory without symlinks")
+	}
+	return nil
+}
+
+func (s *SQLiteStore) exportPlan(ctx context.Context, id engine.RunID, plan engine.PlanArtifact) error {
+	name := time.Now().Format("2006-01-02") + "-" + string(id) + ".md"
+	if err := s.checkPlanDestination(ctx, "docs/plans/"+name); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.layout.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, dir := range []string{"docs", "docs/plans"} {
+		if err := root.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("unsafe plan directory: %s", dir)
+		}
+	}
+	plans, err := root.OpenRoot("docs/plans")
+	if err != nil {
+		return err
+	}
+	defer plans.Close()
+	var text strings.Builder
+	fmt.Fprintf(&text, "# Diffmill plan · %s\n\n%s\n\n## Planned outputs\n\n", id, strings.TrimSpace(plan.Plan))
+	for _, out := range plan.Outputs {
+		fmt.Fprintf(&text, "- `%s` (%s)\n", out.Path, out.Kind)
+	}
+	// Publish complete files only. Link never overwrites an existing user file.
+	tmp := "." + name + ".tmp"
+	file, err := plans.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer plans.Remove(tmp)
+	_, writeErr := file.WriteString(text.String())
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return plans.Link(tmp, name)
+}

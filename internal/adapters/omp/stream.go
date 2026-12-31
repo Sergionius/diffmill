@@ -51,7 +51,9 @@ func (s *stream) record(line []byte) error {
 			tool, _ := event["toolName"].(string)
 			args, _ := event["args"].(map[string]any)
 			path, _ := args["path"].(string)
-			s.progress(engine.Progress{Tool: tool, Path: path})
+			command, _ := args["command"].(string)
+			pattern, _ := args["pattern"].(string)
+			s.progress(engine.Progress{Tool: tool, Path: path, Command: command, Pattern: pattern})
 		}
 		id, _ := event["toolCallId"].(string)
 		if id != "" {

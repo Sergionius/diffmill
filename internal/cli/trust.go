@@ -23,6 +23,7 @@ type TrustDetails struct {
 	Hash         string
 	SourceTree   string
 	MaxFixes     int
+	AutoSavePlan bool
 	StepLimit    string
 	Agents       []TrustAgent
 	Checks       [][]string
@@ -112,6 +113,9 @@ func printTrustPrompt(w io.Writer, d TrustDetails) {
 			fmt.Fprintf(w, " effort=%s", quote(*a.Effort))
 		}
 		fmt.Fprintln(w)
+	}
+	if d.AutoSavePlan {
+		fmt.Fprintln(w, "\nSave plan: docs/plans/ (local Markdown)")
 	}
 	fmt.Fprintf(w, "\nLimits: max_fixes=%d step_timeout=%s\n", d.MaxFixes, quote(d.StepLimit))
 	fmt.Fprintln(w, "\nProject checks:")

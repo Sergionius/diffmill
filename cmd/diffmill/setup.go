@@ -15,6 +15,7 @@ import (
 )
 
 type setupSummary struct {
+	AutoSavePlan  bool        `json:"auto_save_plan,omitempty"`
 	Roles         []setupRole `json:"roles"`
 	StepTimeout   string      `json:"step_timeout"`
 	MaxFixes      int         `json:"max_fixes"`
@@ -135,6 +136,9 @@ func summaryText(s setupSummary) string {
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "checks: %d\nmax_fixes: %d\n", s.CheckCount, s.MaxFixes)
+	if s.AutoSavePlan {
+		b.WriteString("auto_save_plan: true (docs/plans/)\n")
+	}
 	if s.ProviderCount > 0 {
 		fmt.Fprintf(&b, "providers: %d\n", s.ProviderCount)
 	}
@@ -166,6 +170,7 @@ func summaryFor(e config.EffectiveConfig) setupSummary {
 		return s
 	}
 	s := setupSummary{Roles: []setupRole{role("planner", e.Planner), role("developer", e.Developer), role("reviewer", e.Reviewer)}, MaxFixes: e.MaxFixes, CheckCount: len(e.Checks)}
+	s.AutoSavePlan = e.AutoSavePlan
 	s.StepTimeout = e.StepTimeout.String()
 	return s
 }

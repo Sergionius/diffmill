@@ -122,7 +122,9 @@ func (s *stream) recordTool(part map[string]any) error {
 			tool, _ := part["tool"].(string)
 			input, _ := state["input"].(map[string]any)
 			path, _ := input["filePath"].(string)
-			s.progress(engine.Progress{Tool: tool, Path: path})
+			command, _ := input["command"].(string)
+			pattern, _ := input["pattern"].(string)
+			s.progress(engine.Progress{Tool: tool, Path: path, Command: command, Pattern: pattern})
 		}
 		if id != "" {
 			s.tools[id] = true

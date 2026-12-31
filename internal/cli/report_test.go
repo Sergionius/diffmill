@@ -19,7 +19,7 @@ func TestReportRunFormatsDuration(t *testing.T) {
 		{"fractional second", 999 * time.Millisecond, "duration: 0m 0s"},
 		{"minute", time.Minute, "duration: 1m 0s"},
 		{"eighty three seconds", 83 * time.Second, "duration: 1m 23s"},
-		{"over an hour", time.Hour + 2*time.Minute + 3*time.Second, "duration: 62m 3s"},
+		{"over an hour", time.Hour + 2*time.Minute + 3*time.Second, "duration: 1h 2m 3s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ReportRun(engine.Result{State: domain.Accepted}, tc.duration)

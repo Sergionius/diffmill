@@ -97,7 +97,10 @@ workflows:
       - agent: reviewer
     max_fixes: 2
     step_timeout: 15m
+    auto_save_plan: false
 ```
+
+Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first and confirm trust after changing the config. Export refuses symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
 
 The only valid step order is planner, developer, zero or more `run` steps, then reviewer. Each `run` is a non-empty argv array; it is executed directly without a shell. `max_fixes` is a non-negative integer, including `0`, and defaults to `2`. `step_timeout` is a positive Go duration and defaults to `15m`; it applies to each agent or check call. Runs never discover extra checks automatically. Diffmill does not support arbitrary workflows, extra roles, DAGs, loops, secrets, auth settings, or process options.
 
@@ -158,7 +161,7 @@ To remove one trust record, determine the canonical repository root and SHA-256 
 
 ## Run history and recovery
 
-Every production run gets a Run ID and is stored under `.diffmill/`. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
+Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. Diffmill leaves changes in the working tree for review; acceptance does not create a commit. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
 
 To resume a non-terminal M4 run, repeat only the original additional CLI checks, in their original order:
 
@@ -179,7 +182,7 @@ Foreground `run feature` and `resume` show timestamped progress on stderr as eac
 - `--json`: one unchanged machine response, without live updates. Choose one display mode.
 - `diffmill logs RUN_ID --follow --tail 10`: follow persisted stage events, including for a detached run. Ctrl-C stops the viewer, not the run. `--tail` applies only to the initial snapshot. Tool details and comments are transient, not saved in history.
 
-Previews are bounded, strip terminal controls and filter common credential markers. Free-form comments may still contain private project information. Use `--quiet` when sharing a screen. Reasoning blocks, raw tool arguments and process stdout/stderr are not streamed.
+Previews are bounded, strip terminal controls and filter common credential markers. Free-form comments may still contain private project information. Use `--quiet` when sharing a screen. The live terminal can show tool names, search patterns and simple development commands (for example `go test ./...`). Complex shell payloads are abbreviated and common credential markers are redacted. These previews are not included in redirected output, JSON or history. Reasoning blocks and process stdout/stderr are not streamed.
 
 ## Agent CLI
 

@@ -56,6 +56,7 @@
       "type": "object", "additionalProperties": false, "required": ["steps"],
       "properties": {
         "steps": {"type": "array", "minItems": 3, "items": {"$ref": "#/$defs/step"}},
+        "auto_save_plan": {"type": "boolean", "default": false},
         "max_fixes": {"type": "integer", "minimum": 0},
         "step_timeout": {"type": "string", "minLength": 1}
       }

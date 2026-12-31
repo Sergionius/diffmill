@@ -45,9 +45,10 @@ type Step struct {
 }
 
 type FeatureConfig struct {
-	Steps       []Step  `yaml:"steps"`
-	MaxFixes    *int    `yaml:"max_fixes,omitempty"`
-	StepTimeout *string `yaml:"step_timeout,omitempty"`
+	AutoSavePlan bool    `yaml:"auto_save_plan,omitempty"`
+	Steps        []Step  `yaml:"steps"`
+	MaxFixes     *int    `yaml:"max_fixes,omitempty"`
+	StepTimeout  *string `yaml:"step_timeout,omitempty"`
 }
 
 type WorkflowsConfig struct {

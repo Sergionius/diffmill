@@ -54,7 +54,7 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 			doctorJSON(out)
 			return 0
 		}
-		doctor(out)
+		doctor(out, version)
 		return 0
 	}
 	jsonMode := hasJSONFlag(args)
@@ -278,7 +278,8 @@ func doctorJSON(out io.Writer) {
 	encodeJSON(out, JSONResponse{OK: true, ExitCode: 0, Data: tools})
 }
 
-func doctor(out io.Writer) {
+func doctor(out io.Writer, version string) {
+	fmt.Fprintln(out, "diffmill", version)
 	for _, tool := range []string{"git", "pi", "codex", "claude", "omp", "opencode", "grok", "orca", "cdt"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {

@@ -11,7 +11,15 @@ import (
 )
 
 func ReportRun(r engine.Result, duration time.Duration) string {
-	return Report(r) + fmt.Sprintf("duration: %dm %ds\n", int(duration/time.Minute), int(duration/time.Second)%60)
+	return Report(r) + "duration: " + durationText(duration) + "\n"
+}
+
+func durationText(d time.Duration) string {
+	minutes := fmt.Sprintf("%dm %ds", d/time.Minute%60, d/time.Second%60)
+	if d >= time.Hour {
+		return fmt.Sprintf("%dh %s", d/time.Hour, minutes)
+	}
+	return minutes
 }
 
 func Report(r engine.Result) string {
@@ -159,6 +167,8 @@ func safeReason(reason string) string {
 		return reason
 	case reason == engine.ErrBinaryChange.Error():
 		return engine.ErrBinaryChange.Error()
+	case reason == "auto_save_plan requires a Git-ignored /docs/plans/ directory without symlinks":
+		return reason
 	case reason == "feature adapters are not configured":
 		return reason
 	case reason == engine.ErrUnknownModel.Error(), reason == engine.ErrAuthorization.Error(), reason == engine.ErrModelMismatch.Error():
