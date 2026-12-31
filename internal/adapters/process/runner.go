@@ -147,6 +147,11 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 		maxStderr = DefaultMaxOutputBytes
 	}
 
+	if err := ctx.Err(); err != nil {
+		result.ExitKind = ExitCanceled
+		result.TechnicalError = err
+		return result
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watchPolicy := policy

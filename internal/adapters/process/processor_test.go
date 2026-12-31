@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -49,7 +50,26 @@ func TestProcessorRejectsMalformedReportsAndCancellation(t *testing.T) {
 	cancel()
 	_, err := p.Process(ctx, engine.ProcessorRequest{Workdir: t.TempDir(), Processor: checkerHelperArgv("processor"), Check: engine.CheckResult{OutputComplete: true}})
 	var failure *ProcessorFailure
-	if !errors.As(err, &failure) || failure.Kind != ProcessorCanceled {
+	if !errors.As(err, &failure) || failure.Kind != ProcessorCanceled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel failure: %v", err)
+	}
+}
+
+func TestProcessorFailureWithBrokenStdin(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  ProcessorFailureKind
+	}{
+		{context.Canceled, ProcessorCanceled},
+		{context.DeadlineExceeded, ProcessorTimeout},
+		{ErrCallTimeout, ProcessorTimeout},
+		{ErrInactivityTimeout, ProcessorTimeout},
+		{ErrActiveToolTimeout, ProcessorTimeout},
+		{io.ErrClosedPipe, ProcessorStdin},
+	} {
+		result := Result{TechnicalError: tc.cause, Stdin: StdinResult{TechnicalError: io.ErrClosedPipe}}
+		if got := processorFailureKind(result); got != tc.want {
+			t.Errorf("cause %v with closed stdin: got %s, want %s", tc.cause, got, tc.want)
+		}
 	}
 }

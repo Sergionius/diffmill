@@ -74,20 +74,7 @@ func (p Processor) Process(ctx context.Context, req engine.ProcessorRequest) (en
 		MaxStderr:  domain.EvidenceMaxDocumentBytes,
 	})
 	if result.TechnicalError != nil {
-		kind := ProcessorStdin
-		if result.Stdin.TechnicalError == nil {
-			switch {
-			case errors.Is(result.TechnicalError, ErrCallTimeout), errors.Is(result.TechnicalError, ErrInactivityTimeout), errors.Is(result.TechnicalError, ErrActiveToolTimeout):
-				kind = ProcessorTimeout
-			case errors.Is(result.TechnicalError, context.Canceled):
-				kind = ProcessorCanceled
-			case result.ExitKind == ExitNotStarted:
-				kind = ProcessorNotStarted
-			case result.ExitKind == ExitTransportError:
-				kind = ProcessorProtocol
-			}
-		}
-		return engine.ProcessorResult{}, processorError(kind, result.TechnicalError)
+		return engine.ProcessorResult{}, processorError(processorFailureKind(result), result.TechnicalError)
 	}
 	if result.Stdin.Mode != StdinRequired || !result.Stdin.Complete || result.Stdin.Bytes != len(input) {
 		return engine.ProcessorResult{}, processorError(ProcessorStdin, errors.New("processor input was not fully delivered"))
@@ -103,6 +90,24 @@ func (p Processor) Process(ctx context.Context, req engine.ProcessorRequest) (en
 		return engine.ProcessorResult{}, processorError(ProcessorProtocol, err)
 	}
 	return engine.ProcessorResult{Report: report}, nil
+}
+
+// Stopping the child can also break an in-flight stdin write. Preserve the
+// runner's primary cancellation or timeout regardless of which worker exits first.
+func processorFailureKind(result Result) ProcessorFailureKind {
+	err := result.TechnicalError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return ProcessorCanceled
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrCallTimeout), errors.Is(err, ErrInactivityTimeout), errors.Is(err, ErrActiveToolTimeout):
+		return ProcessorTimeout
+	case result.Stdin.TechnicalError != nil:
+		return ProcessorStdin
+	case result.ExitKind == ExitNotStarted:
+		return ProcessorNotStarted
+	default:
+		return ProcessorProtocol
+	}
 }
 
 func processorError(kind ProcessorFailureKind, err error) error {
