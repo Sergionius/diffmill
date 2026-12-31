@@ -36,6 +36,8 @@ type runState struct {
 	partialVersion      int
 	resumed             bool
 	confirmedChecks     []PersistedCheckResult
+	baselineChecks      []PersistedCheckResult
+	baselineReports     map[int]domain.EvidenceReport
 	pendingInvocation   bool
 }
 
@@ -67,7 +69,12 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 				return fail
 			}
 		}
-		if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionImplement {
+		if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionBaseline {
+			if fail, done := state.baselineStage(ctx); done {
+				return fail
+			}
+		}
+		if state.loadedCheckpoint == nil || state.loadedCheckpoint.NextAction == ActionPlan || state.loadedCheckpoint.NextAction == ActionBaseline || state.loadedCheckpoint.NextAction == ActionImplement {
 			if fail, done := state.implementStage(ctx); done {
 				return fail
 			}
@@ -239,6 +246,22 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			s.plan, s.outputs = checkpoint.Plan, append([]PlannedOutput(nil), checkpoint.PlannedOutput...)
 			s.fixes, s.expected = int(checkpoint.FixesUsed), checkpoint.CurrentSnapshot
 			s.confirmedChecks = append([]PersistedCheckResult(nil), checkpoint.ConfirmedChecks...)
+			s.baselineChecks = append([]PersistedCheckResult(nil), checkpoint.BaselineChecks...)
+			if s.hasEvidenceChecks() {
+				s.baselineReports = make(map[int]domain.EvidenceReport)
+				if evidence, ok := s.deps.Persistence.(EvidencePersistence); ok {
+					for _, item := range s.baselineChecks {
+						record, loadErr := evidence.LoadEvidence(ctx, s.req.RunID, 1, "baseline", item.Index)
+						digest, digestErr := domain.EvidenceDigest(record.Report)
+						if loadErr != nil || record.SourceTree != sourceTreeDigest(s.baseline.Index) || record.Digest != item.EvidenceRef || digestErr != nil || digest != item.EvidenceRef {
+							return Result{State: domain.Failed, Reason: "invalid resume baseline evidence"}, true
+						}
+						s.baselineReports[item.Index] = record.Report
+					}
+				} else if len(s.baselineChecks) > 0 {
+					return Result{State: domain.Failed, Reason: "baseline evidence unavailable"}, true
+				}
+			}
 			s.loadedCheckpoint = &checkpoint
 			s.previous, s.artifactVersion = checkpoint.PreviousSnapshot, checkpoint.ArtifactVersion
 		}
@@ -383,7 +406,11 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 		} else if err := p.store.SaveArtifact(ctx, p.runID, 1, RunArtifact{Name: "plan", Content: []byte(planText), Private: true}); err != nil {
 			return persistenceFailure(ctx, err), true
 		}
-		if err := p.complete(ctx, planInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionImplement, OutcomeConfirmed)); err != nil {
+		next := ActionImplement
+		if s.hasEvidenceChecks() {
+			next = ActionBaseline
+		}
+		if err := p.complete(ctx, planInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(next, OutcomeConfirmed)); err != nil {
 			return persistenceFailure(ctx, err), true
 		}
 	}
@@ -1009,6 +1036,11 @@ func validate(req RunRequest, d Dependencies) error {
 		if err := validateCheckSpecs(d.Checks); err != nil {
 			return err
 		}
+		for _, check := range d.Checks {
+			if len(check.Processor) > 0 && (d.Processor == nil || d.ProcessorSource == nil) {
+				return errors.New("evidence processor mode is not connected")
+			}
+		}
 	}
 	return nil
 }
@@ -1025,8 +1057,8 @@ func validateCheckSpecs(checks []CheckSpec) error {
 		if strings.TrimSpace(spec.Argv[0]) == "" {
 			return fmt.Errorf("invalid check command %s: program name is required", label)
 		}
-		if len(spec.Processor) > 0 {
-			return fmt.Errorf("evidence processor mode is not connected")
+		if len(spec.Processor) > 0 && strings.TrimSpace(spec.Processor[0]) == "" {
+			return fmt.Errorf("invalid evidence processor %s: program name is required", label)
 		}
 		for _, arg := range spec.Argv[1:] {
 			if arg == "" {

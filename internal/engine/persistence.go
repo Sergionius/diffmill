@@ -65,7 +65,14 @@ func (s *runState) checkpoint(next NextAction, outcome WorkflowOutcome) Checkpoi
 		PreviousSnapshot: s.previous, CurrentSnapshot: s.expected, ArtifactVersion: s.artifactVersion,
 		Attempt: LogicalAttempt(s.fixes + 1), FixesUsed: FixNumber(s.fixes),
 		ConfirmedChecks: append([]PersistedCheckResult(nil), s.confirmedChecks...),
-		NextAction:      next, Outcome: outcome, ContractVersion: ContractVersion,
+		BaselineChecks:  append([]PersistedCheckResult(nil), s.baselineChecks...),
+		BaselineContract: func() int {
+			if s.hasEvidenceChecks() {
+				return EvidenceContractVersion
+			}
+			return 0
+		}(),
+		NextAction: next, Outcome: outcome, ContractVersion: ContractVersion,
 	}
 }
 

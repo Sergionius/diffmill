@@ -132,6 +132,7 @@ type Dependencies struct {
 	Developer       Developer
 	Reviewer        Reviewer
 	Checker         Checker
+	Processor       Processor
 	ProcessorSource ProcessorSource
 	Workspace       Workspace
 	Checks          []CheckSpec

@@ -21,6 +21,28 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 	if c.ContractVersion != ContractVersion || c.Baseline != s.baseline || c.Outcome != OutcomeConfirmed || c.FixesUsed < 0 || int(c.FixesUsed) > s.req.Policy.Budget() || c.Attempt != LogicalAttempt(c.FixesUsed)+1 || c.ArtifactVersion < 0 || strings.TrimSpace(c.Plan) == "" {
 		return false
 	}
+	if s.hasEvidenceChecks() {
+		indexes := s.evidenceIndexes()
+		if c.BaselineContract != EvidenceContractVersion || len(c.BaselineChecks) > len(indexes) {
+			return false
+		}
+		for i, result := range c.BaselineChecks {
+			if i >= len(indexes) || result.Index != indexes[i] || result.EvidenceRef == "" {
+				return false
+			}
+		}
+	} else if len(c.BaselineChecks) != 0 || c.BaselineContract != 0 {
+		return false
+	}
+	if c.NextAction == ActionBaseline && len(c.BaselineChecks) == 0 && !s.hasEvidenceChecks() {
+		return false
+	}
+	if c.NextAction == ActionBaseline && len(c.BaselineChecks) >= len(s.evidenceIndexes()) {
+		return false
+	}
+	if c.NextAction == ActionImplement && s.hasEvidenceChecks() && len(c.BaselineChecks) != len(s.evidenceIndexes()) {
+		return false
+	}
 	n := len(c.ConfirmedChecks)
 	if n > len(s.deps.Checks) {
 		return false
@@ -29,6 +51,9 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 		if r.Index != i || r.Skipped || r.ExitCode != 0 {
 			return false
 		}
+	}
+	if c.NextAction == ActionBaseline {
+		return c.Attempt == 1 && n == 0 && c.CurrentSnapshot.ID == ""
 	}
 	if c.NextAction == ActionImplement {
 		return c.Attempt == 1 && n == 0 && c.CurrentSnapshot.ID == ""
@@ -79,7 +104,7 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 	}
 	// A JSON prefix alone is not evidence that the checks actually ran.
 	var confirmed StageKind
-	var checks int
+	var checks, baselines int
 	for _, e := range history {
 		if e.Status == InvocationFinal {
 			return false
@@ -91,12 +116,24 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 		if e.Kind == StageCheck {
 			checks++
 		}
+		if e.Kind == StageBaseline {
+			baselines++
+		}
 	}
 	wantChecks := len(c.ConfirmedChecks)
+	wantBaselines := len(c.BaselineChecks)
 	expectedStage := StageCheck
 	switch c.NextAction {
 	case ActionImplement:
 		expectedStage = StagePlan
+		if wantBaselines > 0 {
+			expectedStage = StageBaseline
+		}
+	case ActionBaseline:
+		expectedStage = StagePlan
+		if wantBaselines > 0 {
+			expectedStage = StageBaseline
+		}
 	case ActionCheck:
 		if wantChecks == 0 {
 			expectedStage = StageImplement
@@ -116,7 +153,7 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 	if len(s.deps.Checks) == 0 && (expectedStage == StageReview || expectedStage == StageCheck) {
 		wantChecks = 1
 	} // skipped
-	if checks != wantChecks || expectedStage != confirmed {
+	if checks != wantChecks || baselines != wantBaselines || expectedStage != confirmed {
 		return false
 	}
 	if last.Status == InvocationConfirmed {
