@@ -231,6 +231,9 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 				s.req.Workdir = root
 			}
 			s.baseline = baseline
+			if config.EvidenceEnabled && config.ProcessorSourceTree != s.baseline.Index {
+				return Result{State: domain.Failed, Reason: "processor source tree does not match saved run"}, true
+			}
 		}
 		checkpoint, err := s.deps.Persistence.LoadCheckpoint(ctx, s.req.RunID)
 		if err != nil && !errors.Is(err, ErrCheckpointNotFound) {
@@ -249,23 +252,31 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			s.confirmedChecks = append([]PersistedCheckResult(nil), checkpoint.ConfirmedChecks...)
 			s.baselineChecks = append([]PersistedCheckResult(nil), checkpoint.BaselineChecks...)
 			if s.hasEvidenceChecks() {
+				if checkpoint.NextAction != ActionPlan && checkpoint.NextAction != ActionBaseline && len(checkpoint.BaselineChecks) != len(s.evidenceIndexes()) {
+					return Result{State: domain.Failed, Reason: "incomplete resume baseline evidence"}, true
+				}
 				s.baselineReports = make(map[int]domain.EvidenceReport)
 				s.currentComparisons = make(map[int]*domain.EvidenceComparison)
 				if evidence, ok := s.deps.Persistence.(EvidencePersistence); ok {
 					for _, item := range s.baselineChecks {
 						record, loadErr := evidence.LoadEvidence(ctx, s.req.RunID, 1, "baseline", item.Index)
 						digest, digestErr := domain.EvidenceDigest(record.Report)
-						if loadErr != nil || record.SourceTree != sourceTreeDigest(s.baseline.Index) || record.Digest != item.EvidenceRef || digestErr != nil || digest != item.EvidenceRef {
+						processor := strings.Join(s.deps.Checks[item.Index].Processor, "\x00")
+						if loadErr != nil || record.RunID != s.req.RunID || record.Attempt != 1 || record.CheckIndex != item.Index || record.SnapshotID != s.baseline.Index || record.SourceTree != sourceTreeDigest(s.baseline.Index) || record.Processor != processor || record.ExitCode != item.ExitCode || record.Digest != item.EvidenceRef || digestErr != nil || digest != item.EvidenceRef {
 							return Result{State: domain.Failed, Reason: "invalid resume baseline evidence"}, true
 						}
 						s.baselineReports[item.Index] = record.Report
 					}
 					for _, item := range s.confirmedChecks {
+						if item.Index < 0 || item.Index >= len(s.deps.Checks) {
+							return Result{State: domain.Failed, Reason: "invalid resume current evidence"}, true
+						}
 						if len(s.deps.Checks[item.Index].Processor) == 0 {
 							continue
 						}
 						record, loadErr := evidence.LoadEvidence(ctx, s.req.RunID, checkpoint.Attempt, "current", item.Index)
-						if loadErr != nil || record.SnapshotID != checkpoint.CurrentSnapshot.ID || record.Digest != item.EvidenceRef {
+						processor := strings.Join(s.deps.Checks[item.Index].Processor, "\x00")
+						if loadErr != nil || record.RunID != s.req.RunID || record.Attempt != checkpoint.Attempt || record.CheckIndex != item.Index || record.SnapshotID != checkpoint.CurrentSnapshot.ID || record.SourceTree != sourceTreeDigest(s.baseline.Index) || record.Processor != processor || record.ExitCode != item.ExitCode || record.Digest != item.EvidenceRef {
 							return Result{State: domain.Failed, Reason: "invalid resume current evidence"}, true
 						}
 						comparison := CompareEvidence(s.baselineReports[item.Index], record.Report, s.baselineExit(item.Index), item.ExitCode)
@@ -607,7 +618,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 		if s.resumed {
 			if result, ok := s.confirmedCheck(index); ok {
 				result.Argv = append([]string(nil), spec.Argv...)
-				if result.ExitCode != 0 {
+				if result.ExitCode != 0 && (result.Comparison == nil || result.Comparison.Kind == domain.EvidenceRegression || result.Comparison.Kind == domain.EvidenceCoverageLoss) {
 					return passed, &result, Result{}, false
 				}
 				passed = append(passed, result)

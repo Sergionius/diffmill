@@ -42,7 +42,7 @@ func productionDependencies(_ context.Context, options cli.Options) (cli.Depende
 	if err != nil {
 		return cli.Dependencies{}, err
 	}
-	return assembleProviderDependencies(options, paths, nil, nil), nil
+	return assembleProviderDependencies(options, paths, nil, nil, ""), nil
 }
 
 // loadRuntimeConfiguration resolves all user-controlled configuration before
@@ -66,10 +66,12 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 			return config.EffectiveConfig{}, nil, errors.New("project configuration changed since the original run")
 		}
 		resolved = config.EffectiveConfig{
-			Planner:   config.RoleSettings{Provider: config.Provider(saved.Planner), Model: saved.PlannerModel},
-			Developer: config.RoleSettings{Provider: config.Provider(saved.Developer), Model: saved.DeveloperModel},
-			Reviewer:  config.RoleSettings{Provider: config.Provider(saved.Reviewer), Model: saved.ReviewerModel},
-			MaxFixes:  saved.MaxFixes, StepTimeout: saved.StepTimeout,
+			Planner:             config.RoleSettings{Provider: config.Provider(saved.Planner), Model: saved.PlannerModel},
+			Developer:           config.RoleSettings{Provider: config.Provider(saved.Developer), Model: saved.DeveloperModel},
+			Reviewer:            config.RoleSettings{Provider: config.Provider(saved.Reviewer), Model: saved.ReviewerModel},
+			MaxFixes:            saved.MaxFixes,
+			StepTimeout:         saved.StepTimeout,
+			ProcessorSourceTree: saved.ProcessorSourceTree,
 		}
 	} else {
 		paths, err := config.NewPaths(userDir, root)
@@ -200,7 +202,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 			return cli.Dependencies{}, nil, err
 		}
 	}
-	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective)
+	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective, resources.layout.ProcessorSources)
 	if options.Command == "resume" {
 		checks := projectChecks(project)
 		// CLI checks are always strict and are appended after project checks.
@@ -209,15 +211,33 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		deps.RunConfig = *saved
 	} else {
 		checks := toEngineChecks(effective.Checks)
-		cfg, cfgErr := engine.NewM4RunConfig(options.Task, string(effective.Planner.Provider), string(effective.Developer.Provider), string(effective.Reviewer.Provider), effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model, effective.MaxFixes, effective.StepTimeout, project != nil, projectHash(project), len(projectChecks(project)), len(options.Checks), checks)
+		var cfg engine.RunConfig
+		var cfgErr error
+		if projectHasProcessorDocument(project) {
+			cfg, cfgErr = engine.NewM5RunConfig(options.Task, string(effective.Planner.Provider), string(effective.Developer.Provider), string(effective.Reviewer.Provider), effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model, effective.MaxFixes, effective.StepTimeout, project != nil, projectHash(project), effective.ProcessorSourceTree, len(projectChecks(project)), len(options.Checks), checks)
+		} else {
+			cfg, cfgErr = engine.NewM4RunConfig(options.Task, string(effective.Planner.Provider), string(effective.Developer.Provider), string(effective.Reviewer.Provider), effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model, effective.MaxFixes, effective.StepTimeout, project != nil, projectHash(project), len(projectChecks(project)), len(options.Checks), checks)
+		}
 		if cfgErr != nil {
 			_ = resources.close()
 			return cli.Dependencies{}, nil, cfgErr
 		}
-		cfg.ProcessorSourceTree = effective.ProcessorSourceTree
 		deps.Checks, deps.RunConfig = checks, cfg
 	}
 	return deps, resources.close, nil
+}
+
+func projectHasProcessorDocument(p *projectConfiguration) bool {
+	return p != nil && projectHasProcessor(p.Document)
+}
+
+func hasProcessor(checks []config.Check) bool {
+	for _, check := range checks {
+		if len(check.Processor) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func projectChecks(p *projectConfiguration) []engine.CheckSpec {
@@ -254,7 +274,7 @@ func projectHash(p *projectConfiguration) string {
 	return p.Snapshot.Hash()
 }
 
-func assembleProviderDependencies(options cli.Options, paths map[cli.Provider]string, persistence engine.RunPersistence, effective *config.EffectiveConfig) cli.Dependencies {
+func assembleProviderDependencies(options cli.Options, paths map[cli.Provider]string, persistence engine.RunPersistence, effective *config.EffectiveConfig, processorRuntimeRoot string) cli.Dependencies {
 	policy := process.DefaultTimeoutPolicy()
 	if effective != nil {
 		policy.CallTimeout = effective.StepTimeout
@@ -268,7 +288,12 @@ func assembleProviderDependencies(options cli.Options, paths map[cli.Provider]st
 	if effective != nil {
 		plannerModel, developerModel, reviewerModel = effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model
 	}
-	return cli.Dependencies{Planner: newExecutor(options.Planner, plannerModel), Developer: newExecutor(options.Developer, developerModel), Reviewer: newExecutor(options.Reviewer, reviewerModel), Checker: process.NewChecker(runner), Workspace: git.Workspace{}, Persistence: persistence}
+	deps := cli.Dependencies{Planner: newExecutor(options.Planner, plannerModel), Developer: newExecutor(options.Developer, developerModel), Reviewer: newExecutor(options.Reviewer, reviewerModel), Checker: process.NewChecker(runner), Workspace: git.Workspace{}, Persistence: persistence}
+	if effective != nil && (effective.ProcessorSourceTree != "" || hasProcessor(effective.Checks)) {
+		deps.Processor = process.NewProcessor(runner)
+		deps.ProcessorSource = git.NewProcessorSource(processorRuntimeRoot)
+	}
+	return deps
 }
 
 func selectedProviderPaths(options cli.Options) (map[cli.Provider]string, error) {

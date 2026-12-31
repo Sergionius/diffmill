@@ -133,7 +133,7 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	if final {
 		completedEvent.Kind = "final"
 		completedEvent.Message = string(cp.FinalState)
-	} else if kind == string(engine.StageCheck) {
+	} else if kind == string(engine.StageCheck) || kind == string(engine.StageBaseline) {
 		completedEvent.CheckIndex = persistedCheckIndex(cp)
 		completedEvent.ExitCode = persistedCheckExit(cp)
 		if cp.FixContext != nil && cp.FixContext.Check != nil {
