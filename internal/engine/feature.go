@@ -38,6 +38,7 @@ type runState struct {
 	confirmedChecks     []PersistedCheckResult
 	baselineChecks      []PersistedCheckResult
 	baselineReports     map[int]domain.EvidenceReport
+	currentComparisons  map[int]*domain.EvidenceComparison
 	pendingInvocation   bool
 }
 
@@ -249,6 +250,7 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			s.baselineChecks = append([]PersistedCheckResult(nil), checkpoint.BaselineChecks...)
 			if s.hasEvidenceChecks() {
 				s.baselineReports = make(map[int]domain.EvidenceReport)
+				s.currentComparisons = make(map[int]*domain.EvidenceComparison)
 				if evidence, ok := s.deps.Persistence.(EvidencePersistence); ok {
 					for _, item := range s.baselineChecks {
 						record, loadErr := evidence.LoadEvidence(ctx, s.req.RunID, 1, "baseline", item.Index)
@@ -257,6 +259,20 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 							return Result{State: domain.Failed, Reason: "invalid resume baseline evidence"}, true
 						}
 						s.baselineReports[item.Index] = record.Report
+					}
+					for _, item := range s.confirmedChecks {
+						if len(s.deps.Checks[item.Index].Processor) == 0 {
+							continue
+						}
+						record, loadErr := evidence.LoadEvidence(ctx, s.req.RunID, checkpoint.Attempt, "current", item.Index)
+						if loadErr != nil || record.SnapshotID != checkpoint.CurrentSnapshot.ID || record.Digest != item.EvidenceRef {
+							return Result{State: domain.Failed, Reason: "invalid resume current evidence"}, true
+						}
+						comparison := CompareEvidence(s.baselineReports[item.Index], record.Report, s.baselineExit(item.Index), item.ExitCode)
+						if comparison.Error != nil || string(comparison.Comparison.Kind) != item.ComparisonKind {
+							return Result{State: domain.Failed, Reason: "invalid resume current evidence"}, true
+						}
+						s.currentComparisons[item.Index] = &comparison.Comparison
 					}
 				} else if len(s.baselineChecks) > 0 {
 					return Result{State: domain.Failed, Reason: "baseline evidence unavailable"}, true
@@ -634,26 +650,87 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			s.history[len(s.history)-1].Failed = true
 			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
 		}
-		if check.ExitCode == 0 {
-			s.confirmedChecks = append(s.confirmedChecks, PersistedCheckResult{Index: index, ExitCode: check.ExitCode, Skipped: check.Skipped})
+
+		var evidenceRecord *EvidenceRecord
+		if len(spec.Processor) > 0 {
+			if s.deps.Processor == nil || s.deps.ProcessorSource == nil {
+				return nil, nil, terminalError(ctx, errors.New("evidence processor is not configured"), "evidence processor unavailable"), true
+			}
+			copy, acquireErr := s.deps.ProcessorSource.Acquire(ctx, s.baseline)
+			if acquireErr != nil {
+				return nil, nil, terminalError(ctx, acquireErr, "processor source unavailable"), true
+			}
+			processed, processErr := s.deps.Processor.Process(ctx, ProcessorRequest{Workdir: copy.Workdir(), Processor: append([]string(nil), spec.Processor...), Check: check})
+			closeErr := copy.Close()
+			if processErr != nil {
+				return nil, nil, terminalError(ctx, processErr, "check processor failed"), true
+			}
+			if closeErr != nil {
+				return nil, nil, terminalError(ctx, closeErr, "processor source cleanup failed"), true
+			}
+			if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
+				s.history[len(s.history)-1].Failed = true
+				return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
+			}
+			if err := domain.ValidateEvidenceReport(processed.Report, check.ExitCode); err != nil {
+				return nil, nil, terminalError(ctx, err, "invalid check evidence"), true
+			}
+			baselineReport, ok := s.baselineReports[index]
+			if !ok {
+				return nil, nil, terminalError(ctx, errors.New("missing validation baseline"), "evidence baseline unavailable"), true
+			}
+			evidence := CompareEvidence(baselineReport, processed.Report, s.baselineExit(index), check.ExitCode)
+			if evidence.Error != nil {
+				return nil, nil, terminalError(ctx, evidence.Error, "invalid check evidence"), true
+			}
+			check.Comparison = &evidence.Comparison
+			ref, digestErr := domain.EvidenceDigest(processed.Report)
+			if digestErr != nil {
+				return nil, nil, terminalError(ctx, digestErr, "invalid check evidence"), true
+			}
+			record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: LogicalAttempt(s.fixes + 1), CheckIndex: index, Phase: "current", SnapshotID: expected.ID, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(spec.Processor, "\\x00"), Report: processed.Report, Digest: ref}
+			evidenceRecord = &record
+		}
+		s.history[len(s.history)-1].Check = &check
+		persisted := PersistedCheckResult{Index: index, ExitCode: check.ExitCode, Skipped: check.Skipped}
+		if check.Comparison != nil {
+			persisted.ComparisonKind = string(check.Comparison.Kind)
+			persisted.EvidenceRef = evidenceRecord.Digest
+			persisted.BaselineItems = len(check.Comparison.BaselineItems)
+			persisted.CurrentItems = len(check.Comparison.CurrentItems)
+			persisted.ExistingIssues = len(check.Comparison.ExistingIssues)
+			persisted.NewIssues = len(check.Comparison.NewIssues)
+			persisted.ResolvedIssues = len(check.Comparison.ResolvedIssues)
+			persisted.MissingItems = len(check.Comparison.MissingItems)
+		}
+		blocking := check.ExitCode != 0
+		if check.Comparison != nil {
+			blocking = check.Comparison.Kind == domain.EvidenceRegression || check.Comparison.Kind == domain.EvidenceCoverageLoss
+		}
+		if !blocking {
+			s.confirmedChecks = append(s.confirmedChecks, persisted)
 		}
 		if p := s.persistent(); p != nil && checkInvocation.Valid() {
 			next := ActionCheck
 			if index+1 == len(s.deps.Checks) {
 				next = ActionReview
 			}
-			if check.ExitCode != 0 {
+			if blocking {
 				next = ActionFix
 			}
 			checkpoint := s.checkpoint(next, OutcomeConfirmed)
-			if check.ExitCode != 0 {
-				checkpoint.FixContext = &PersistedFixContext{Check: &PersistedCheckFailure{CheckIndex: index, ExitCode: check.ExitCode, Diagnostics: utf8Tail(streamDiagnostics(check.Stdout, check.Stderr), maxDiagnosticsBytes)}}
+			if blocking {
+				checkpoint.FixContext = &PersistedFixContext{Check: persistedFailure(index, check, check.Comparison)}
 			}
-			if err := p.complete(ctx, checkInvocation, InvocationConfirmed, OutcomeConfirmed, checkpoint); err != nil {
+			var evidence []EvidenceRecord
+			if evidenceRecord != nil {
+				evidence = []EvidenceRecord{*evidenceRecord}
+			}
+			if err := p.completeWithEvidence(ctx, checkInvocation, checkpoint, evidence); err != nil {
 				return nil, nil, persistenceFailure(ctx, err), true
 			}
 		}
-		if check.ExitCode != 0 {
+		if blocking {
 			return passed, &check, Result{}, false
 		}
 		passed = append(passed, check)
@@ -661,10 +738,62 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 	return passed, nil, Result{}, false
 }
 
+func (s *runState) baselineExit(index int) int {
+	for _, result := range s.baselineChecks {
+		if result.Index == index {
+			return result.ExitCode
+		}
+	}
+	return 0
+}
+
+func persistedFailure(index int, check CheckResult, comparison *domain.EvidenceComparison) *PersistedCheckFailure {
+	failure := &PersistedCheckFailure{CheckIndex: index, ExitCode: check.ExitCode, Diagnostics: utf8Tail(streamDiagnostics(check.Stdout, check.Stderr), maxDiagnosticsBytes)}
+	if comparison != nil {
+		failure.ComparisonKind = string(comparison.Kind)
+		failure.ExistingIssues = len(comparison.ExistingIssues)
+		failure.NewIssues = len(comparison.NewIssues)
+		failure.ResolvedIssues = len(comparison.ResolvedIssues)
+		failure.MissingItems = len(comparison.MissingItems)
+		failure.NewIssueIDs = evidenceIssueIDs(comparison.NewIssues)
+		failure.MissingItemIDs = boundedIDs(comparison.MissingItems)
+	}
+	return failure
+}
+
+func evidenceIssueIDs(issues []domain.EvidenceIssueIdentity) []string {
+	const maxIDs = 16
+	ids := make([]string, 0, min(len(issues), maxIDs))
+	for _, issue := range issues {
+		if len(ids) == maxIDs {
+			break
+		}
+		id := issue.ItemID + ":" + issue.IssueID + ":" + issue.Fingerprint
+		ids = append(ids, utf8Tail(id, 256))
+	}
+	return ids
+}
+
+func boundedIDs(values []string) []string {
+	const maxIDs = 16
+	ids := make([]string, 0, min(len(values), maxIDs))
+	for _, value := range values {
+		if len(ids) == maxIDs {
+			break
+		}
+		ids = append(ids, utf8Tail(value, 256))
+	}
+	return ids
+}
+
 func (s *runState) confirmedCheck(index int) (CheckResult, bool) {
 	for _, result := range s.confirmedChecks {
 		if result.Index == index {
-			return CheckResult{ExitCode: result.ExitCode, Skipped: result.Skipped}, true
+			var comparison *domain.EvidenceComparison
+			if s.currentComparisons != nil {
+				comparison = s.currentComparisons[index]
+			}
+			return CheckResult{ExitCode: result.ExitCode, Skipped: result.Skipped, Comparison: comparison}, true
 		}
 	}
 	return CheckResult{}, false
@@ -674,7 +803,11 @@ func (s *runState) checkResultsFromCheckpoint() []CheckResult {
 	results := make([]CheckResult, 0, len(s.confirmedChecks))
 	for _, persisted := range s.confirmedChecks {
 		if persisted.Index >= 0 && persisted.Index < len(s.deps.Checks) {
-			results = append(results, CheckResult{Argv: append([]string(nil), s.deps.Checks[persisted.Index].Argv...), ExitCode: persisted.ExitCode, Skipped: persisted.Skipped})
+			var comparison *domain.EvidenceComparison
+			if s.currentComparisons != nil {
+				comparison = s.currentComparisons[persisted.Index]
+			}
+			results = append(results, CheckResult{Argv: append([]string(nil), s.deps.Checks[persisted.Index].Argv...), ExitCode: persisted.ExitCode, Skipped: persisted.Skipped, Comparison: comparison})
 		}
 	}
 	return results
@@ -846,11 +979,22 @@ func boundedFailure(check CheckResult) *CheckFailure {
 		// streams, stderr last so an error at the end survives the tail.
 		diagnostics = streamDiagnostics(check.Stdout, check.Stderr)
 	}
-	return &CheckFailure{
+	failure := &CheckFailure{
 		Argv:        append([]string(nil), check.Argv...),
 		ExitCode:    check.ExitCode,
 		Diagnostics: utf8Tail(diagnostics, maxDiagnosticsBytes),
 	}
+	if check.Comparison != nil {
+		failure.ComparisonKind = string(check.Comparison.Kind)
+		failure.ExistingIssues = len(check.Comparison.ExistingIssues)
+		failure.NewIssues = len(check.Comparison.NewIssues)
+		failure.ResolvedIssues = len(check.Comparison.ResolvedIssues)
+		failure.MissingItems = len(check.Comparison.MissingItems)
+		failure.NewIssueIDs = evidenceIssueIDs(check.Comparison.NewIssues)
+		failure.MissingItemIDs = boundedIDs(check.Comparison.MissingItems)
+		failure.Diagnostics = utf8Tail(failure.Diagnostics, 8*1024)
+	}
+	return failure
 }
 
 // streamDiagnostics joins the available command output streams into one

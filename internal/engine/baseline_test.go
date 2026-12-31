@@ -25,8 +25,11 @@ type baselineProcessorStub struct {
 	report domain.EvidenceReport
 }
 
-func (p *baselineProcessorStub) Process(context.Context, ProcessorRequest) (ProcessorResult, error) {
+func (p *baselineProcessorStub) Process(_ context.Context, req ProcessorRequest) (ProcessorResult, error) {
 	p.calls++
+	if req.Check.ExitCode == 0 {
+		return ProcessorResult{Report: domain.EvidenceReport{Version: domain.EvidenceVersion, Complete: true, Items: []domain.EvidenceItem{{ID: "test.one", Status: domain.EvidencePassed}}}}, nil
+	}
 	return ProcessorResult{Report: p.report}, nil
 }
 
@@ -67,7 +70,7 @@ func TestBaselineRunsBeforeDeveloperAndOnlyEvidenceChecks(t *testing.T) {
 		}),
 		Workspace: workspace,
 	})
-	if result.State != domain.Accepted || developerCalls != 1 || processor.calls != 1 || source.calls != 1 {
+	if result.State != domain.Accepted || developerCalls != 1 || processor.calls != 2 || source.calls != 2 {
 		t.Fatalf("result=%+v calls=%v developer=%d processor=%d source=%d", result, calls, developerCalls, processor.calls, source.calls)
 	}
 	if len(calls) < 3 || calls[0] != "plan" || calls[1] != "baseline-check" || calls[2] != "developer" {
@@ -129,7 +132,7 @@ func TestBaselineAcceptsNonZeroExitAsEvidence(t *testing.T) {
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}), Workspace: workspace,
 	})
-	if result.State != domain.Accepted || checks != 2 {
+	if result.State != domain.Accepted || checks != 2 || processor.calls != 2 {
 		t.Fatalf("non-zero baseline was not retained without fix: result=%+v checks=%d", result, checks)
 	}
 }

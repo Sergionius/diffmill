@@ -90,9 +90,16 @@ type DeveloperRequest struct {
 // diagnostics. It never carries the raw stdout and stderr of the command;
 // the full result of the executed command stays in the run history.
 type CheckFailure struct {
-	Argv        []string
-	ExitCode    int
-	Diagnostics string
+	Argv           []string
+	ExitCode       int
+	Diagnostics    string
+	ComparisonKind string
+	ExistingIssues int
+	NewIssues      int
+	ResolvedIssues int
+	MissingItems   int
+	NewIssueIDs    []string
+	MissingItemIDs []string
 }
 
 // FixContext is the single unambiguous reason handed to the executor for a

@@ -48,7 +48,22 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 		return false
 	}
 	for i, r := range c.ConfirmedChecks {
-		if r.Index != i || r.Skipped || r.ExitCode != 0 {
+		if r.Index != i || r.Skipped {
+			return false
+		}
+		if len(s.deps.Checks) <= i || len(s.deps.Checks[i].Processor) == 0 {
+			if r.ExitCode != 0 || r.ComparisonKind != "" {
+				return false
+			}
+			continue
+		}
+		if r.EvidenceRef == "" || (r.ComparisonKind != string(domain.EvidencePassedResult) && r.ComparisonKind != string(domain.EvidenceBaselineOnly)) {
+			return false
+		}
+		if r.ComparisonKind == string(domain.EvidencePassedResult) && r.ExitCode != 0 {
+			return false
+		}
+		if r.ComparisonKind == string(domain.EvidenceBaselineOnly) && r.ExitCode == 0 {
 			return false
 		}
 	}
@@ -73,7 +88,13 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 			return false
 		}
 		if failed := c.FixContext.Check; failed != nil {
-			return failed.CheckIndex == n && n < len(s.deps.Checks) && failed.ExitCode != 0
+			if failed.CheckIndex != n || n >= len(s.deps.Checks) {
+				return false
+			}
+			if len(s.deps.Checks[n].Processor) == 0 {
+				return failed.ExitCode != 0
+			}
+			return failed.ComparisonKind == string(domain.EvidenceRegression) || failed.ComparisonKind == string(domain.EvidenceCoverageLoss)
 		}
 		return c.Verdict == domain.RequestChanges && n == len(s.deps.Checks) && len(c.FixContext.Findings) > 0
 	}
@@ -172,7 +193,7 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 func (s *runState) restoredFix() *FixContext {
 	reason := s.loadedCheckpoint.FixContext
 	if f := reason.Check; f != nil {
-		return &FixContext{Check: &CheckFailure{Argv: append([]string(nil), s.deps.Checks[f.CheckIndex].Argv...), ExitCode: f.ExitCode, Diagnostics: f.Diagnostics}}
+		return &FixContext{Check: &CheckFailure{Argv: append([]string(nil), s.deps.Checks[f.CheckIndex].Argv...), ExitCode: f.ExitCode, Diagnostics: f.Diagnostics, ComparisonKind: f.ComparisonKind, ExistingIssues: f.ExistingIssues, NewIssues: f.NewIssues, ResolvedIssues: f.ResolvedIssues, MissingItems: f.MissingItems, NewIssueIDs: append([]string(nil), f.NewIssueIDs...), MissingItemIDs: append([]string(nil), f.MissingItemIDs...)}}
 	}
 	return &FixContext{Findings: append([]string(nil), reason.Findings...)}
 }

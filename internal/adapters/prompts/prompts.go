@@ -144,6 +144,13 @@ func renderFixContext(context *engine.FixContext) (string, error) {
 			field("KIND", "check-failure"),
 			field("ARGV", fmt.Sprintf("%q", context.Check.Argv)),
 			field("EXIT_CODE", strconv.Itoa(context.Check.ExitCode)),
+			field("COMPARISON", context.Check.ComparisonKind),
+			field("EXISTING_ISSUES", strconv.Itoa(context.Check.ExistingIssues)),
+			field("NEW_ISSUES", strconv.Itoa(context.Check.NewIssues)),
+			field("RESOLVED_ISSUES", strconv.Itoa(context.Check.ResolvedIssues)),
+			field("MISSING_ITEMS", strconv.Itoa(context.Check.MissingItems)),
+			field("NEW_ISSUE_IDS", strings.Join(context.Check.NewIssueIDs, "\\n")),
+			field("MISSING_ITEM_IDS", strings.Join(context.Check.MissingItemIDs, "\\n")),
 			field("DIAGNOSTICS", context.Check.Diagnostics),
 		), nil
 	}
@@ -184,7 +191,19 @@ func renderChecks(checks []engine.CheckResult) string {
 			b.WriteString("skipped")
 			continue
 		}
-		fmt.Fprintf(&b, "%d. argv=%q exit=%d diagnostics=%q", i+1, check.Argv, check.ExitCode, check.Diagnostics)
+		mode := "strict"
+		origin := "current"
+		if check.Comparison != nil {
+			mode = "baseline"
+			origin = string(check.Comparison.Kind)
+		}
+		fmt.Fprintf(&b, "%d. mode=%s origin=%s argv=%q exit=%d", i+1, mode, origin, check.Argv, check.ExitCode)
+		if check.Comparison != nil {
+			fmt.Fprintf(&b, " existing=%d new=%d resolved=%d missing=%d", len(check.Comparison.ExistingIssues), len(check.Comparison.NewIssues), len(check.Comparison.ResolvedIssues), len(check.Comparison.MissingItems))
+		}
+		if check.Diagnostics != "" {
+			fmt.Fprintf(&b, " diagnostics=%q", check.Diagnostics)
+		}
 	}
 	return b.String()
 }

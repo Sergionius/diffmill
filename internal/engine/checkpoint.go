@@ -274,13 +274,16 @@ type PersistedFixContext struct {
 	Findings []string               `json:"findings,omitempty"`
 }
 type PersistedCheckFailure struct {
-	CheckIndex     int    `json:"check_index"`
-	ExitCode       int    `json:"exit_code"`
-	Diagnostics    string `json:"diagnostics,omitempty"`
-	ComparisonKind string `json:"comparison_kind,omitempty"`
-	NewIssues      int    `json:"new_issues,omitempty"`
-	MissingItems   int    `json:"missing_items,omitempty"`
-	ExistingIssues int    `json:"existing_issues,omitempty"`
+	CheckIndex     int      `json:"check_index"`
+	ExitCode       int      `json:"exit_code"`
+	Diagnostics    string   `json:"diagnostics,omitempty"`
+	ComparisonKind string   `json:"comparison_kind,omitempty"`
+	NewIssues      int      `json:"new_issues,omitempty"`
+	MissingItems   int      `json:"missing_items,omitempty"`
+	ExistingIssues int      `json:"existing_issues,omitempty"`
+	ResolvedIssues int      `json:"resolved_issues,omitempty"`
+	NewIssueIDs    []string `json:"new_issue_ids,omitempty"`
+	MissingItemIDs []string `json:"missing_item_ids,omitempty"`
 }
 
 type Checkpoint struct {

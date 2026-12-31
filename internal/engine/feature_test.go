@@ -111,6 +111,75 @@ func (f reviewerStub) Review(ctx context.Context, req ReviewRequest) (ReviewResu
 	return f(ctx, req)
 }
 
+type sequenceProcessorStub struct {
+	calls   int
+	reports []domain.EvidenceReport
+}
+
+func (p *sequenceProcessorStub) Process(context.Context, ProcessorRequest) (ProcessorResult, error) {
+	report := p.reports[min(p.calls, len(p.reports)-1)]
+	p.calls++
+	return ProcessorResult{Report: report}, nil
+}
+
+type sourceStub struct{}
+
+func (sourceStub) Acquire(context.Context, Baseline) (ProcessorCopy, error) {
+	return baselineCopyStub{dir: "source"}, nil
+}
+
+func TestEvidenceBaselineOnlyReachesReviewAndAcceptance(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	report := validBaselineReport()
+	processor := &sequenceProcessorStub{reports: []domain.EvidenceReport{report, report}}
+	reviews := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{ExitCode: 1, OutputComplete: true}, nil
+		}),
+		Processor: processor, ProcessorSource: sourceStub{}, Checks: []CheckSpec{{Name: "evidence", Argv: []string{"check"}, Processor: []string{"parse"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviews++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}), Workspace: workspace,
+	})
+	if result.State != domain.AcceptedWithBaseline || reviews != 1 || processor.calls != 2 {
+		t.Fatalf("result=%+v reviews=%d processor=%d", result, reviews, processor.calls)
+	}
+}
+
+func TestEvidenceRegressionStopsBeforeReview(t *testing.T) {
+	workspace := &memoryWorkspace{}
+	baseline := validBaselineReport()
+	current := validBaselineReport()
+	current.Items[0].Issues[0].Fingerprint = "new"
+	processor := &sequenceProcessorStub{reports: []domain.EvidenceReport{baseline, current}}
+	reviews := 0
+	result := Run(context.Background(), RunRequest{Task: "task", Workdir: "work", Policy: domain.WithMaxFixes(0)}, Dependencies{
+		Planner: plannerStub(func(context.Context, PlanRequest) (PlanResult, error) { return PlanResult{Plan: "plan"}, nil }),
+		Developer: developerStub(func(context.Context, DeveloperRequest) (DeveloperResult, error) {
+			workspace.write("v1")
+			return DeveloperResult{}, nil
+		}),
+		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
+			return CheckResult{ExitCode: 1, OutputComplete: true}, nil
+		}),
+		Processor: processor, ProcessorSource: sourceStub{}, Checks: []CheckSpec{{Name: "evidence", Argv: []string{"check"}, Processor: []string{"parse"}}},
+		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
+			reviews++
+			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}), Workspace: workspace,
+	})
+	if result.State != domain.Rejected || reviews != 0 {
+		t.Fatalf("result=%+v reviews=%d", result, reviews)
+	}
+}
+
 func TestRunTrimsPlanAndPassesTaskAndPlanToEveryDevelopment(t *testing.T) {
 	ctx := context.WithValue(context.Background(), struct{}{}, "marker")
 	workspace := &memoryWorkspace{}

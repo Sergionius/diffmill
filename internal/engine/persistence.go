@@ -50,6 +50,15 @@ func (p *persistenceState) complete(ctx context.Context, invocation InvocationID
 	return err
 }
 
+func (p *persistenceState) completeWithEvidence(ctx context.Context, invocation InvocationID, checkpoint Checkpoint, evidence []EvidenceRecord) error {
+	checkpoint.ContractVersion = ContractVersion
+	err := p.store.CompleteStage(ctx, p.runID, invocation, StageResult{Status: InvocationConfirmed, Outcome: OutcomeConfirmed, Checkpoint: checkpoint, Evidence: evidence})
+	if err == nil {
+		p.state.pendingInvocation = false
+	}
+	return err
+}
+
 func persistenceID(prefix string) (InvocationID, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
