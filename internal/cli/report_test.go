@@ -176,14 +176,14 @@ func TestReportShowsChangedPathsOnFailureWithoutRawDiagnostics(t *testing.T) {
 	result := engine.Result{
 		State:        domain.Rejected,
 		Reason:       "fix limit reached",
-		ChangedPaths: []string{"greeting.txt", "docs/структура.md"},
-		Review:       &domain.Review{Verdict: domain.RequestChanges, Findings: []string{"переписать"}},
+		ChangedPaths: []string{"greeting.txt", "docs/structure-Ω.md"},
+		Review:       &domain.Review{Verdict: domain.RequestChanges, Findings: []string{"Rewrite this section"}},
 		History: []engine.StageRecord{{Stage: "check", Attempt: 2, Check: &engine.CheckResult{
 			ExitCode: 1, Stdout: "RAW-STDOUT-TOKEN", Stderr: "RAW-STDERR-TOKEN", Diagnostics: "SECRET-DIAGNOSTICS",
 		}}},
 	}
 	out := Report(result)
-	if !strings.Contains(out, "changed: greeting.txt, docs/структура.md") {
+	if !strings.Contains(out, "changed: greeting.txt, docs/structure-Ω.md") {
 		t.Fatalf("report=%q", out)
 	}
 	for _, leaked := range []string{"RAW-STDOUT-TOKEN", "RAW-STDERR-TOKEN", "SECRET-DIAGNOSTICS"} {
@@ -194,9 +194,9 @@ func TestReportShowsChangedPathsOnFailureWithoutRawDiagnostics(t *testing.T) {
 }
 
 func TestReportEscapesControlCharactersInPaths(t *testing.T) {
-	paths := []string{"отчёт.txt", "with space.txt", "таб\tуляция.txt", "перенос\nстроки.txt", "\x1b[31mпуть.txt"}
+	paths := []string{"report-Ω.txt", "with space.txt", "with\ttab.txt", "line\nbreak.txt", "\x1b[31mpath.txt"}
 	out := Report(engine.Result{State: domain.Accepted, ChangedPaths: paths})
-	if !strings.Contains(out, `changed: отчёт.txt, with space.txt, "таб\tуляция.txt", "перенос\nстроки.txt", "\x1b[31mпуть.txt"`) || strings.ContainsAny(out, "\t\x1b") || strings.Count(out, "\n") != 2 {
+	if !strings.Contains(out, `changed: report-Ω.txt, with space.txt, "with\ttab.txt", "line\nbreak.txt", "\x1b[31mpath.txt"`) || strings.ContainsAny(out, "\t\x1b") || strings.Count(out, "\n") != 2 {
 		t.Fatalf("report=%q", out)
 	}
 	if !strings.HasPrefix(out, "state: accepted\n") {

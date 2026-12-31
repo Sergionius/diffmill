@@ -18,16 +18,17 @@ var (
 )
 
 type TrustDetails struct {
-	Project      string
-	Config       string
-	Hash         string
-	SourceTree   string
-	MaxFixes     int
-	AutoSavePlan bool
-	StepLimit    string
-	Agents       []TrustAgent
-	Checks       [][]string
-	CheckDetails []TrustCheck
+	Project              string
+	Config               string
+	Hash                 string
+	SourceTree           string
+	MaxFixes             int
+	AutoCommit, AutoPush bool
+	AutoSavePlan         bool
+	StepLimit            string
+	Agents               []TrustAgent
+	Checks               [][]string
+	CheckDetails         []TrustCheck
 }
 
 type TrustCheck struct {
@@ -113,6 +114,12 @@ func printTrustPrompt(w io.Writer, d TrustDetails) {
 			fmt.Fprintf(w, " effort=%s", quote(*a.Effort))
 		}
 		fmt.Fprintln(w)
+	}
+	if d.AutoCommit {
+		fmt.Fprintln(w, "\nAuto-commit accepted changes (runs Git hooks): yes")
+	}
+	if d.AutoPush {
+		fmt.Fprintln(w, "Auto-push to current branch upstream (publishes local commits): yes")
 	}
 	if d.AutoSavePlan {
 		fmt.Fprintln(w, "\nSave plan: docs/plans/ (local Markdown)")

@@ -45,6 +45,8 @@ type Step struct {
 }
 
 type FeatureConfig struct {
+	AutoCommit   bool    `yaml:"auto_commit,omitempty"`
+	AutoPush     bool    `yaml:"auto_push,omitempty"`
 	AutoSavePlan bool    `yaml:"auto_save_plan,omitempty"`
 	Steps        []Step  `yaml:"steps"`
 	MaxFixes     *int    `yaml:"max_fixes,omitempty"`

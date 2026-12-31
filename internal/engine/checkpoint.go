@@ -413,6 +413,7 @@ type RunSummary struct {
 }
 
 type RunDetails struct {
+	Publication   Publication
 	RunID         RunID
 	Config        RunConfig
 	Baseline      Baseline

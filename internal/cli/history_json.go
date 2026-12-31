@@ -40,6 +40,9 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 		return 1
 	}
 	data := map[string]any{"checks": d.Checks, "max_fixes": d.Config.MaxFixes, "fixes_used": d.Checkpoint.FixesUsed, "checks_confirmed": len(d.Checkpoint.ConfirmedChecks), "active": d.Active}
+	if d.Publication.Status != "" {
+		data["git"] = d.Publication
+	}
 	if len(d.History) > 0 {
 		last := d.History[len(d.History)-1]
 		data["stage"], data["attempt"] = last.Kind, last.Attempt
@@ -47,6 +50,8 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 	next := "recover"
 	if d.Active {
 		next = "wait"
+	} else if d.Publication.Failed() {
+		next = "inspect_git"
 	} else if d.Checkpoint.FinalState != "" {
 		next = "none"
 	}

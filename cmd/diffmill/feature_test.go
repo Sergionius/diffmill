@@ -41,7 +41,7 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
-			return engine.PlanResult{Plan: "Изменить два файла", Outputs: []engine.PlannedOutput{{Path: "first.txt", Kind: engine.TrackedResult}, {Path: "second.txt", Kind: engine.TrackedResult}}}, nil
+			return engine.PlanResult{Plan: "Update two files", Outputs: []engine.PlannedOutput{{Path: "first.txt", Kind: engine.TrackedResult}, {Path: "second.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -65,7 +65,7 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 		Reviewer: reviewerFunc(func(_ context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			actors.reviewRequests = append(actors.reviewRequests, req)
-			response := `{"verdict":"request-changes","findings":["Добавить второй файл"]}`
+			response := `{"verdict":"request-changes","findings":["Add the second file"]}`
 			if len(actors.reviewRequests) > 1 {
 				response = `{"verdict":"approve","findings":[]}`
 			}
@@ -73,7 +73,7 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Изменить два файла"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update two files"}, dir, "dev", &out, &errOut, deps)
 	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -128,7 +128,7 @@ func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
-			return engine.PlanResult{Plan: "Изменить файл", Outputs: []engine.PlannedOutput{{Path: "changed.txt", Kind: engine.TrackedResult}}}, nil
+			return engine.PlanResult{Plan: "Update the file", Outputs: []engine.PlannedOutput{{Path: "changed.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -141,7 +141,7 @@ func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 			// The fix runs but does not move the working copy away from the
 			// confirmed snapshot of the previous attempt; its summary claims
 			// progress that the snapshot comparison must disprove.
-			return engine.DeveloperResult{Summary: "рассмотрел замечания"}, nil
+			return engine.DeveloperResult{Summary: "Reviewed the feedback"}, nil
 		}),
 		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
 			actors.calls = append(actors.calls, "check")
@@ -151,11 +151,11 @@ func TestFeatureRejectsFixWithoutProgressAgainstPreviousSnapshot(t *testing.T) {
 		Reviewer: reviewerFunc(func(_ context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			actors.reviewRequests = append(actors.reviewRequests, req)
-			return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["переписать"]}`}, nil
+			return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["Rewrite this section"]}`}, nil
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Изменить файл"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Update the file"}, dir, "dev", &out, &errOut, deps)
 	if code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -202,7 +202,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 		Planner: plannerFunc(func(ctx context.Context, req engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
 			actors.plans = append(actors.plans, req)
-			return engine.PlanResult{Plan: "Добавить имя и приветствие"}, nil
+			return engine.PlanResult{Plan: "Add a name and a greeting"}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -235,7 +235,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 		Reviewer: reviewerFunc(func(ctx context.Context, req engine.ReviewRequest) (engine.ReviewResult, error) {
 			actors.calls = append(actors.calls, "review")
 			actors.reviewRequests = append(actors.reviewRequests, req)
-			response := `{"verdict":"request-changes","findings":["Добавить !"]}`
+			response := `{"verdict":"request-changes","findings":["Add an exclamation mark"]}`
 			if len(actors.reviews) > 0 {
 				response = `{"verdict":"approve","findings":[]}`
 			}
@@ -249,7 +249,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	branchBefore := strings.TrimSpace(string(runGitOutput(t, dir, "symbolic-ref", "--short", "HEAD")))
 	indexBefore := strings.TrimSpace(string(runGitOutput(t, dir, "write-tree")))
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить приветствие по имени"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Greet the user by name"}, dir, "dev", &out, &errOut, deps)
 	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -266,7 +266,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actors.plans[0].Task != "Добавить приветствие по имени" || actors.plans[0].Workdir != canonicalDir {
+	if actors.plans[0].Task != "Greet the user by name" || actors.plans[0].Workdir != canonicalDir {
 		t.Fatalf("bad plan request: %+v", actors.plans[0])
 	}
 	// The fix after the failed check carries the bounded check context with
@@ -280,13 +280,13 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 	}
 	// The fix after the review carries only the current findings.
 	reviewFix := actors.devs[2].FixContext
-	if reviewFix == nil || reviewFix.Check != nil || !reflect.DeepEqual(reviewFix.Findings, []string{"Добавить !"}) {
+	if reviewFix == nil || reviewFix.Check != nil || !reflect.DeepEqual(reviewFix.Findings, []string{"Add an exclamation mark"}) {
 		t.Fatalf("review fix context=%+v", reviewFix)
 	}
 	if !strings.Contains(actors.devs[1].Diff, "Ada") || !strings.Contains(actors.devs[2].Diff, "hello Ada") || actors.devs[2].Task == "" || actors.devs[2].Plan == "" {
 		t.Fatalf("incomplete fix context: %+v", actors.devs[2])
 	}
-	if len(actors.reviews) != 2 || actors.reviews[0] != `{"verdict":"request-changes","findings":["Добавить !"]}` || actors.reviews[1] != `{"verdict":"approve","findings":[]}` {
+	if len(actors.reviews) != 2 || actors.reviews[0] != `{"verdict":"request-changes","findings":["Add an exclamation mark"]}` || actors.reviews[1] != `{"verdict":"approve","findings":[]}` {
 		t.Fatalf("reviews=%v", actors.reviews)
 	}
 	if !reflect.DeepEqual(actors.checks, []engine.CheckResult{{ExitCode: 1, Diagnostics: "missing greeting"}, {ExitCode: 0}, {ExitCode: 0}}) {
@@ -303,7 +303,7 @@ func TestFeatureFixesThenApproves(t *testing.T) {
 		t.Fatalf("review requests=%d", len(actors.reviewRequests))
 	}
 	for i, req := range actors.reviewRequests {
-		if req.Task != "Добавить приветствие по имени" || req.Plan != "Добавить имя и приветствие" {
+		if req.Task != "Greet the user by name" || req.Plan != "Add a name and a greeting" {
 			t.Fatalf("review %d lost the task or the plan: %+v", i, req)
 		}
 		if !strings.Contains(req.Diff, "greeting.txt") || !strings.Contains(req.Diff, "-hello") {
@@ -406,7 +406,7 @@ func TestFeatureRunFromNestedDirectoryControlsWholeRepository(t *testing.T) {
 			actors.workdirs = append(actors.workdirs, req.Workdir)
 			reviewDiffs = append(reviewDiffs, req.Diff)
 			if len(reviewDiffs) == 1 {
-				return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["уточнить изменение"]}`}, nil
+				return engine.ReviewResult{Raw: `{"verdict":"request-changes","findings":["Clarify the change"]}`}, nil
 			}
 			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
@@ -669,7 +669,7 @@ func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
 	deps := cli.Dependencies{
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
-			return engine.PlanResult{Plan: "Записать приветствие"}, nil
+			return engine.PlanResult{Plan: "Write the greeting"}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			// The agent writes part of the work, then its context is
@@ -686,7 +686,7 @@ func TestFeatureCancellationPreservesPartialWrite(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(ctx, []string{"run", "feature", "Записать приветствие"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(ctx, []string{"run", "feature", "Write the greeting"}, dir, "dev", &out, &errOut, deps)
 	if code != 130 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -721,7 +721,7 @@ func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
 	deps := cli.Dependencies{
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
-			return engine.PlanResult{Plan: "Записать приветствие"}, nil
+			return engine.PlanResult{Plan: "Write the greeting"}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			// The agent writes part of the work, then fails technically
@@ -741,7 +741,7 @@ func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Записать приветствие"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Write the greeting"}, dir, "dev", &out, &errOut, deps)
 	if code != 1 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -772,7 +772,7 @@ func TestFeaturePartialImplementErrorPreservesPartialWrite(t *testing.T) {
 func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
 	t.Parallel()
 	dir := newFeatureRepository(t)
-	name := "файл\nstate: accepted\x1b[31m.bin"
+	name := "file-Ω\nstate: accepted\x1b[31m.bin"
 	deps := cli.Dependencies{
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
@@ -790,7 +790,7 @@ func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
 	code := cli.Run(context.Background(), []string{"run", "feature", "task"}, dir, "dev", &out, &stderr, deps)
 	report := out.String()
 	if code != 1 || !strings.Contains(report, "reason: binary changes are not supported\n") ||
-		!strings.Contains(changedLine(report), `файл\nstate: accepted\x1b[31m.bin`) ||
+		!strings.Contains(changedLine(report), `file-Ω\nstate: accepted\x1b[31m.bin`) ||
 		strings.Contains(report, "\nstate: accepted") || strings.Contains(report, "\x1b") {
 		t.Fatalf("exit=%d report=%q", code, report)
 	}
@@ -799,14 +799,14 @@ func TestFeatureBinaryFailureEscapesPaths(t *testing.T) {
 func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
 	t.Parallel()
 	dir := newFeatureRepository(t)
-	name := "отчёт за июль.txt"
+	name := "July report Ω.txt"
 	deps := cli.Dependencies{
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
-			return engine.PlanResult{Plan: "Добавить отчёт", Outputs: []engine.PlannedOutput{{Path: name, Kind: engine.TrackedResult}}}, nil
+			return engine.PlanResult{Plan: "Add a report", Outputs: []engine.PlannedOutput{{Path: name, Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(ctx context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
-			if err := os.WriteFile(filepath.Join(req.Workdir, name), []byte("данные"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(req.Workdir, name), []byte("data Ω"), 0o644); err != nil {
 				return engine.DeveloperResult{}, err
 			}
 			return engine.DeveloperResult{}, nil
@@ -820,7 +820,7 @@ func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
 		}),
 	}
 	var out, errOut bytes.Buffer
-	code := cli.Run(context.Background(), []string{"run", "feature", "Добавить отчёт"}, dir, "dev", &out, &errOut, deps)
+	code := cli.Run(context.Background(), []string{"run", "feature", "Add a report"}, dir, "dev", &out, &errOut, deps)
 	if code != 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
@@ -830,7 +830,7 @@ func TestFeatureReportDisplaysSpecialCharacterPaths(t *testing.T) {
 	if changed := changedLine(out.String()); !strings.Contains(changed, name) {
 		t.Fatalf("changed paths=%q, want %q", changed, name)
 	}
-	if got := string(mustRead(t, filepath.Join(dir, name))); got != "данные" {
+	if got := string(mustRead(t, filepath.Join(dir, name))); got != "data Ω" {
 		t.Fatalf("content=%q", got)
 	}
 }

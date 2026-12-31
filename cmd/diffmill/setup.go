@@ -15,6 +15,8 @@ import (
 )
 
 type setupSummary struct {
+	AutoCommit    bool        `json:"auto_commit,omitempty"`
+	AutoPush      bool        `json:"auto_push,omitempty"`
 	AutoSavePlan  bool        `json:"auto_save_plan,omitempty"`
 	Roles         []setupRole `json:"roles"`
 	StepTimeout   string      `json:"step_timeout"`
@@ -115,6 +117,11 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 	if err != nil || !trusted {
 		return cli.SetupResult{OK: false, ErrorCode: "trust_required", NextAction: "review diffmill.yaml and confirm it from an interactive terminal", ExitCode: 1}
 	}
+	if effective.AutoPush {
+		if _, err := git.NewPublisher(ctx, root, true); err != nil {
+			return setupFailure("upstream_required", "configure one upstream branch and push URL, or disable auto_push")
+		}
+	}
 	s.ProviderCount = len(paths)
 	s.Trusted = true
 	if o.JSON {
@@ -136,6 +143,9 @@ func summaryText(s setupSummary) string {
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "checks: %d\nmax_fixes: %d\n", s.CheckCount, s.MaxFixes)
+	if s.AutoCommit {
+		fmt.Fprintf(&b, "auto_commit: true\nauto_push: %t\n", s.AutoPush)
+	}
 	if s.AutoSavePlan {
 		b.WriteString("auto_save_plan: true (docs/plans/)\n")
 	}
@@ -171,6 +181,7 @@ func summaryFor(e config.EffectiveConfig) setupSummary {
 	}
 	s := setupSummary{Roles: []setupRole{role("planner", e.Planner), role("developer", e.Developer), role("reviewer", e.Reviewer)}, MaxFixes: e.MaxFixes, CheckCount: len(e.Checks)}
 	s.AutoSavePlan = e.AutoSavePlan
+	s.AutoCommit, s.AutoPush = e.AutoCommit, e.AutoPush
 	s.StepTimeout = e.StepTimeout.String()
 	return s
 }

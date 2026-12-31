@@ -39,7 +39,7 @@ func jsonError(w io.Writer, code string, exit int) {
 }
 func jsonResult(w io.Writer, r engine.Result) int { return jsonResultWithPath(w, r, "") }
 func jsonResultWithPath(w io.Writer, r engine.Result, worktreePath string) int {
-	code := ExitCode(r.State)
+	code := ResultExitCode(r)
 	st := r.State
 	if st == "" {
 		st = domain.Failed
@@ -49,7 +49,13 @@ func jsonResultWithPath(w io.Writer, r engine.Result, worktreePath string) int {
 		stages = append(stages, JSONStage{Stage: s.Stage, Attempt: s.Attempt, Status: stageStatus(s), Outcome: stageOutcome(s)})
 	}
 	response := JSONResponse{OK: code == 0, RunID: safeID(r.RunID), State: string(st), Reason: safeJSONReason(r.Reason), WorktreePath: worktreePath, ExitCode: code, Stages: stages}
-	if code != 0 {
+	if r.Publication.Status != "" {
+		response.Data = map[string]any{"git": r.Publication}
+	}
+	if r.Publication.Failed() {
+		response.ErrorCode = r.Publication.Status
+		response.NextAction = "inspect_git"
+	} else if code != 0 {
 		response.ErrorCode = string(st)
 		switch response.Reason {
 		case "timeout", "inactivity timeout", "active tool timeout":

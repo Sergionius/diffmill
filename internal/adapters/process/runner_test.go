@@ -28,7 +28,7 @@ func TestProcessHelper(t *testing.T) {
 	case "streams":
 		data, _ := io.ReadAll(os.Stdin)
 		fmt.Printf("args=%s input=%s\n", strings.Join(os.Args[idx+2:], "|"), string(data))
-		fmt.Fprintln(os.Stderr, "stderr-unicode: ё")
+		fmt.Fprintln(os.Stderr, "stderr-unicode: Ω")
 	case "processor":
 		data, _ := io.ReadAll(os.Stdin)
 		var request map[string]any
@@ -109,13 +109,13 @@ func runHelper(ctx context.Context, req Request) Result {
 func TestRunUsesLiteralArgsAndSeparateStreams(t *testing.T) {
 	r := runHelper(context.Background(), Request{
 		Executable: os.Args[0],
-		Args:       []string{"streams", "two words", "юникод"},
+		Args:       []string{"streams", "two words", "Unicode Ω"},
 		Stdin:      StdinSpec{Mode: StdinRequired, Data: []byte("payload")},
 	})
 	if r.TechnicalError != nil || r.ExitCode != 0 {
 		t.Fatalf("result: %+v", r)
 	}
-	if !strings.Contains(r.Stdout, "args=two words|юникод") || !strings.Contains(r.Stdout, "input=payload") {
+	if !strings.Contains(r.Stdout, "args=two words|Unicode Ω") || !strings.Contains(r.Stdout, "input=payload") {
 		t.Fatalf("stdout: %q", r.Stdout)
 	}
 	if !strings.Contains(r.Stderr, "stderr-unicode") {

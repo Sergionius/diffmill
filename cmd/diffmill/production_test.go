@@ -46,10 +46,10 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 
 			var out, errOut bytes.Buffer
 			code := runContext(context.Background(), []string{
-				"run", "feature", "Изменить greeting Ω", "--planner", tc.planner,
+				"run", "feature", "Update greeting Ω", "--planner", tc.planner,
 				"--developer", tc.developer, "--reviewer", tc.reviewer,
 				"--planner-model", "test/planner", "--developer-model", "test/developer", "--reviewer-model", "test/reviewer",
-				"--check", "fake-check аргумент с пробелом Ω",
+				"--check", "fake-check argument with spaces Ω",
 			}, &out, &errOut)
 			if code != 0 || !strings.Contains(out.String(), "state: accepted") {
 				t.Fatalf("code=%d out=%q err=%q log=%q", code, out.String(), errOut.String(), string(mustProductionRead(t, log)))
@@ -61,7 +61,7 @@ func TestProductionCompositionRootPiClaudeAndReverse(t *testing.T) {
 				t.Fatalf("file=%q", got)
 			}
 			logData := string(mustProductionRead(t, log))
-			if !strings.Contains(logData, "fake-check") || !strings.Contains(logData, "аргумент с пробелом Ω") {
+			if !strings.Contains(logData, "fake-check") || !strings.Contains(logData, "argument with spaces Ω") {
 				t.Fatalf("checker argv was not captured: %q", logData)
 			}
 			if strings.Contains(out.String()+errOut.String(), "SECRET-CONTROL") {
@@ -200,7 +200,7 @@ func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
 	code := runContext(context.Background(), []string{
-		"run", "feature", "Исправить Ω", "--planner", "pi", "--developer", "claude", "--developer-model", "test/developer", "--reviewer", "pi", "--reviewer-model", "test/reviewer",
+		"run", "feature", "Fix Ω", "--planner", "pi", "--developer", "claude", "--developer-model", "test/developer", "--reviewer", "pi", "--reviewer-model", "test/reviewer",
 		"--check", "fake-check first arg", "--check", "fake-check second arg",
 	}, &out, &errOut)
 	if code != 1 || !strings.Contains(out.String(), "state: rejected") {
@@ -267,7 +267,7 @@ func TestProductionUnverifiedAndNestedWorkdir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	var out, errOut bytes.Buffer
-	code := runContext(context.Background(), []string{"run", "feature", "Без проверок", "--planner", "pi", "--developer", "pi", "--reviewer", "claude"}, &out, &errOut)
+	code := runContext(context.Background(), []string{"run", "feature", "Run without checks", "--planner", "pi", "--developer", "pi", "--reviewer", "claude"}, &out, &errOut)
 	if code != 3 || !strings.Contains(out.String(), "state: unverified") || !strings.Contains(errOut.String(), "checks: skipped") {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}

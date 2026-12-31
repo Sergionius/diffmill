@@ -111,6 +111,10 @@ func (p *liveProgress) line(mark, color, text string) {
 
 func stageName(k engine.StageKind) string {
 	switch k {
+	case "commit":
+		return "Git commit"
+	case "push":
+		return "Git push"
 	case engine.StagePlan:
 		return "Planner"
 	case engine.StageImplement:

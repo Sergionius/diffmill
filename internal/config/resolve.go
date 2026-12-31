@@ -49,14 +49,15 @@ type Check struct {
 
 // EffectiveConfig contains only resolved, executable settings.
 type EffectiveConfig struct {
-	Planner             RoleSettings
-	Developer           RoleSettings
-	Reviewer            RoleSettings
-	AutoSavePlan        bool
-	MaxFixes            int
-	StepTimeout         time.Duration
-	Checks              []Check
-	ProcessorSourceTree string
+	Planner              RoleSettings
+	Developer            RoleSettings
+	Reviewer             RoleSettings
+	AutoCommit, AutoPush bool
+	AutoSavePlan         bool
+	MaxFixes             int
+	StepTimeout          time.Duration
+	Checks               []Check
+	ProcessorSourceTree  string
 }
 
 // CLIOverrides is the explicit portion of command-line configuration. Nil
@@ -126,6 +127,7 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 	if in.Project != nil {
 		f := in.Project.Workflows.Feature
 		out.AutoSavePlan = f.AutoSavePlan
+		out.AutoCommit, out.AutoPush = f.AutoCommit, f.AutoPush
 		if f.MaxFixes != nil {
 			out.MaxFixes = *f.MaxFixes
 		}

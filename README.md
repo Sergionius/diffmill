@@ -19,7 +19,7 @@ diffmill init --detect
 diffmill config validate
 diffmill trust
 diffmill preflight --json
-diffmill run feature "Добавить валидацию email"
+diffmill run feature "Validate email addresses"
 ```
 
 For a dirty source tree, opt in to a retained worktree created from committed
@@ -98,9 +98,19 @@ workflows:
     max_fixes: 2
     step_timeout: 15m
     auto_save_plan: false
+    auto_commit: false
+    auto_push: false
 ```
 
 Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first and confirm trust after changing the config. Export refuses symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
+
+### Automatic commits and pushes
+
+Both Git options default to `false`. Review changes to `diffmill.yaml` and run `diffmill trust` again after enabling them.
+
+- `auto_commit: true` commits only after a durable `accepted` decision. `accepted_with_baseline`, `unverified`, rejected and interrupted workflows do not qualify. Diffmill rechecks the workspace and commits the reviewed snapshot with normal Git hooks. The message uses changed filenames and the run ID, not the private task text. Configure your Git author first.
+- `auto_push: true` also requires `auto_commit: true`, a checked-out branch, and one configured upstream push URL. This excludes detached HEAD worktrees (`--isolated`). The target is checked again before pushing the verified commit ID, without force or automatic tag pushes. As with ordinary Git pushes, earlier unpushed ancestors will also be published. Configure noninteractive authentication separately.
+- The acceptance state describes the code, not delivery. A Git failure exits `1` even if `state: accepted`. Inspect `git:` and `commit:` in the report or `status RUN_ID` (`data.git` in JSON). A rejected push leaves the commit local. Inspect `git status`, `git log` and the remote before retrying manually; `resume` never replays publication. A hook that changes the committed tree prevents automatic push and may require local cleanup.
 
 The only valid step order is planner, developer, zero or more `run` steps, then reviewer. Each `run` is a non-empty argv array; it is executed directly without a shell. `max_fixes` is a non-negative integer, including `0`, and defaults to `2`. `step_timeout` is a positive Go duration and defaults to `15m`; it applies to each agent or check call. Runs never discover extra checks automatically. Diffmill does not support arbitrary workflows, extra roles, DAGs, loops, secrets, auth settings, or process options.
 
@@ -118,7 +128,7 @@ Roles resolve independently. A higher-priority model replaces the lower-priority
 For example, the same CLI can use different models for planner and developer:
 
 ```sh
-diffmill run feature "Добавить авторизацию" \
+diffmill run feature "Add authorization checks" \
   --planner pi --planner-model openai-codex/gpt-5.2 \
   --developer pi --developer-model openai-codex/gpt-5.2-mini \
   --reviewer claude --reviewer-model claude-sonnet-4-5
@@ -143,7 +153,7 @@ Pi, Oh My Pi, and OpenCode require the qualified form validated by Diffmill. Exa
 Project checks run first, in their declared order. Repeated `--check` flags append commands without sorting or deduplication:
 
 ```sh
-diffmill run feature "Проверка" \
+diffmill run feature "Add a smoke test" \
   --check 'go test -race ./...'
 ```
 
@@ -161,7 +171,7 @@ To remove one trust record, determine the canonical repository root and SHA-256 
 
 ## Run history and recovery
 
-Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. Diffmill leaves changes in the working tree for review; acceptance does not create a commit. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
+Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
 
 To resume a non-terminal M4 run, repeat only the original additional CLI checks, in their original order:
 
@@ -309,7 +319,7 @@ The `accepted_with_baseline` state is also preserved by `status` and `logs`; `re
 
 The Engine does not read YAML, user files, environment variables, or provider settings. The composition root loads and validates configuration, checks trust, resolves settings, and supplies ready dependencies. Adapters translate the selected model into their provider protocol. SQLite stores effective run configuration but is not the source of project trust.
 
-Worktrees isolate edits, not permissions. Agents and checks still run with your user permissions. Diffmill does not automatically commit, merge, publish, roll back files or manage credentials.
+Worktrees isolate edits, not permissions. Agents and checks still run with your user permissions. Diffmill does not merge, roll back files or manage credentials. Commit and push are opt-in.
 
 The root `docs/` tree is local planning documentation. Builds and tests do not depend on it.
 

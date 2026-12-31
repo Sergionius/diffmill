@@ -267,7 +267,7 @@ func TestRunMixedChainPassesExactReasonForEachFix(t *testing.T) {
 		Reviewer: reviewerStub(func(_ context.Context, req ReviewRequest) (ReviewResult, error) {
 			reviewed = append(reviewed, req)
 			if len(reviewed) == 1 {
-				return ReviewResult{Raw: `{"verdict":"request-changes","findings":["переименовать переменную"]}`}, nil
+				return ReviewResult{Raw: `{"verdict":"request-changes","findings":["Rename the variable"]}`}, nil
 			}
 			return ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
 		}),
@@ -291,7 +291,7 @@ func TestRunMixedChainPassesExactReasonForEachFix(t *testing.T) {
 	// Fix after the review: only the current findings, no check diagnostics.
 	reviewFix := development[2]
 	if reviewFix.Phase != Fix || reviewFix.Attempt != 2 || reviewFix.FixContext == nil || reviewFix.FixContext.Check != nil ||
-		strings.Join(reviewFix.FixContext.Findings, "|") != "переименовать переменную" {
+		strings.Join(reviewFix.FixContext.Findings, "|") != "Rename the variable" {
 		t.Fatalf("review fix=%+v", reviewFix)
 	}
 	var stringsInContext []string
@@ -1773,7 +1773,7 @@ func TestRunBudgetExhaustedByReviewerRejections(t *testing.T) {
 		Checks: []CheckSpec{{Name: "test", Argv: []string{"go", "test"}}},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			reviewCalls++
-			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["переписать"]}`}, nil
+			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["Rewrite this section"]}`}, nil
 		}),
 		Workspace: workspace,
 	})
@@ -1860,7 +1860,7 @@ func TestRunMixedCycleExhaustsCommonBudgetWithoutThirdFix(t *testing.T) {
 			case 1, 5:
 				// The first pass fails immediately; the third pass fails
 				// again after the budget is spent.
-				return CheckResult{ExitCode: 1, Stderr: "проверка упала"}, nil
+				return CheckResult{ExitCode: 1, Stderr: "Check failed"}, nil
 			case 2, 3, 4:
 				// The second pass executes every command successfully.
 				return CheckResult{ExitCode: 0}, nil
@@ -1876,7 +1876,7 @@ func TestRunMixedCycleExhaustsCommonBudgetWithoutThirdFix(t *testing.T) {
 		},
 		Reviewer: reviewerStub(func(context.Context, ReviewRequest) (ReviewResult, error) {
 			reviewCalls++
-			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["исправить"]}`}, nil
+			return ReviewResult{Raw: `{"verdict":"request-changes","findings":["Fix this issue"]}`}, nil
 		}),
 		Workspace: workspace,
 	})
@@ -1906,7 +1906,7 @@ func TestRunExecutorClaimOfPreexistingErrorDoesNotPassCheck(t *testing.T) {
 			workspace.write("v1")
 			// The executor reports the error as pre-existing and asks for
 			// the check to be treated as passing anyway.
-			return DeveloperResult{Summary: "ошибка существовала до изменения, можно считать проверку пройденной"}, nil
+			return DeveloperResult{Summary: "The error predates the change, so the check can be considered passed"}, nil
 		}),
 		Checker: checkerStub(func(context.Context, CheckRequest) (CheckResult, error) {
 			return CheckResult{ExitCode: 1, Diagnostics: "missing greeting"}, nil

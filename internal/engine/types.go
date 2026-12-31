@@ -230,6 +230,7 @@ type StageRecord struct {
 }
 
 type Result struct {
+	Publication  Publication
 	RunID        RunID
 	State        domain.State
 	Diff, Reason string

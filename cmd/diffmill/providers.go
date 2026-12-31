@@ -117,7 +117,7 @@ func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) 
 		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model, Effort: e.Planner.Effort},
 		{Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model, Effort: e.Developer.Effort},
 		{Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model, Effort: e.Reviewer.Effort},
-	}, AutoSavePlan: p.Document.Workflows.Feature.AutoSavePlan, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
+	}, AutoCommit: p.Document.Workflows.Feature.AutoCommit, AutoPush: p.Document.Workflows.Feature.AutoPush, AutoSavePlan: p.Document.Workflows.Feature.AutoSavePlan, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
 	for _, step := range p.Document.Workflows.Feature.Steps {
 		if len(step.Run) > 0 {
 			details.CheckDetails = append(details.CheckDetails, cli.TrustCheck{Command: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
@@ -216,6 +216,14 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		}
 	}
 	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective, resources.layout.ProcessorSources)
+	if project != nil && project.Document.Workflows.Feature.AutoCommit {
+		publisher, err := git.NewPublisher(ctx, resources.layout.Root, project.Document.Workflows.Feature.AutoPush)
+		if err != nil {
+			_ = resources.close()
+			return cli.Dependencies{}, nil, err
+		}
+		deps.Publisher, deps.RecordPublication = publisher, resources.store.RecordPublication
+	}
 	// Publish the run identity while the workspace lock is already held, before
 	// detached readiness is acknowledged. Stage registration remains a fallback
 	// for non-detached callers.

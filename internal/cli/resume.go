@@ -37,5 +37,5 @@ func runResume(ctx context.Context, options Options, workdir string, out, errOut
 		return jsonResult(out, result)
 	}
 	fmt.Fprint(out, Report(live.compact(out, options.Quiet, result)))
-	return ExitCode(result.State)
+	return ResultExitCode(result)
 }

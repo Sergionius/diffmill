@@ -21,11 +21,11 @@ func TestParseOptionsIsolatedIsRunOnlyAndUnique(t *testing.T) {
 }
 
 func TestParseOptionsDefaults(t *testing.T) {
-	opts, err := ParseOptions([]string{"run", "feature", "добавить email"})
+	opts, err := ParseOptions([]string{"run", "feature", "Add an email field"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.Task != "добавить email" || opts.Planner != ProviderPi || opts.Developer != ProviderPi || opts.Reviewer != ProviderClaude {
+	if opts.Task != "Add an email field" || opts.Planner != ProviderPi || opts.Developer != ProviderPi || opts.Reviewer != ProviderClaude {
 		t.Fatalf("options = %+v", opts)
 	}
 	if len(opts.Checks) != 0 || opts.PlannerSet || opts.DeveloperSet || opts.ReviewerSet {

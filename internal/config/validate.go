@@ -130,7 +130,7 @@ func validateFeature(node *yaml.Node, path string) error {
 	if err != nil {
 		return err
 	}
-	if err := onlyKeys(m, path, "steps", "max_fixes", "step_timeout", "auto_save_plan"); err != nil {
+	if err := onlyKeys(m, path, "steps", "max_fixes", "step_timeout", "auto_save_plan", "auto_commit", "auto_push"); err != nil {
 		return err
 	}
 	steps := field(m, "steps")
@@ -187,8 +187,18 @@ func validateFeature(node *yaml.Node, path string) error {
 			return invalid(path+".steps", "checks are only allowed between developer and reviewer")
 		}
 	}
-	if save := field(m, "auto_save_plan"); save != nil && (save.Kind != yaml.ScalarNode || save.Tag != "!!bool") {
-		return invalid(path+".auto_save_plan", "boolean required")
+	for _, key := range []string{"auto_save_plan", "auto_commit", "auto_push"} {
+		if n := field(m, key); n != nil && (n.Kind != yaml.ScalarNode || n.Tag != "!!bool") {
+			return invalid(path+"."+key, "boolean required")
+		}
+	}
+	enabled := func(key string) bool {
+		var value bool
+		n := field(m, key)
+		return n != nil && n.Decode(&value) == nil && value
+	}
+	if enabled("auto_push") && !enabled("auto_commit") {
+		return invalid(path+".auto_push", "requires auto_commit: true")
 	}
 	max := field(m, "max_fixes")
 	if max != nil {

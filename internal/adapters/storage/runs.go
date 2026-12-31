@@ -201,7 +201,14 @@ func (s *SQLiteStore) LoadRunDetails(ctx context.Context, id engine.RunID) (engi
 	}
 	active := owner == id
 	checks := config.CheckCount
-	return engine.RunDetails{RunID: id, Config: config, Baseline: baseline, History: history, Checkpoint: checkpoint, HasCheckpoint: hasCheckpoint, Active: active, Checks: checks}, nil
+	publication := engine.Publication{}
+	if checkpoint.FinalState == "accepted" {
+		publication = s.publication(id)
+		if !active && (publication.Status == "committing" || publication.Status == "pushing") {
+			publication.Status = "publication_unknown"
+		}
+	}
+	return engine.RunDetails{Publication: publication, RunID: id, Config: config, Baseline: baseline, History: history, Checkpoint: checkpoint, HasCheckpoint: hasCheckpoint, Active: active, Checks: checks}, nil
 }
 
 func nullableString(value string) any {

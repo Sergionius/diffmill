@@ -209,7 +209,7 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		result.RunID = "" // already printed before planning
 	}
 	fmt.Fprint(out, ReportRun(result, time.Since(runStarted)))
-	return ExitCode(result.State)
+	return ResultExitCode(result)
 }
 
 const Help = `Diffmill — local-first software factory for coding agents

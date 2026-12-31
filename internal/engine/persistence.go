@@ -149,6 +149,10 @@ func (s *runState) finish(ctx context.Context, result Result) Result {
 	if err := p.complete(ctx, s.lastInvocation, InvocationFinal, OutcomeFinal, cp); err != nil {
 		return persistenceFailure(ctx, err)
 	}
+	// Never publish a provisional decision or retry a finalized run on resume.
+	if result.State == domain.Accepted && s.deps.Publisher != nil {
+		result.Publication = s.publish(ctx)
+	}
 	return result
 }
 

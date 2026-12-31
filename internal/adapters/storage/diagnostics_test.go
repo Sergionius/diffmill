@@ -8,11 +8,11 @@ import (
 
 func TestDiagnosticsRedactsAndTruncatesUTF8(t *testing.T) {
 	value := SanitizeDiagnostics(`Authorization: Bearer abc123
-password="секрет" token: xyz`, "abc123")
+password="secret-Ω" token: xyz`, "abc123")
 	if contains := value; contains == "" || len(contains) > MaxDiagnosticMessage {
 		t.Fatalf("unexpected diagnostic: %q", value)
 	}
-	for _, secret := range []string{"abc123", "секрет", "xyz"} {
+	for _, secret := range []string{"abc123", "secret-Ω", "xyz"} {
 		if strings.Contains(value, secret) {
 			t.Fatalf("secret leaked: %q", secret)
 		}

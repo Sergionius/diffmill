@@ -54,9 +54,13 @@
     "step": {"oneOf": [{"$ref": "#/$defs/agentStep"}, {"$ref": "#/$defs/runStep"}]},
     "feature": {
       "type": "object", "additionalProperties": false, "required": ["steps"],
+      "if": {"required": ["auto_push"], "properties": {"auto_push": {"const": true}}},
+      "then": {"required": ["auto_commit"], "properties": {"auto_commit": {"const": true}}},
       "properties": {
         "steps": {"type": "array", "minItems": 3, "items": {"$ref": "#/$defs/step"}},
         "auto_save_plan": {"type": "boolean", "default": false},
+        "auto_commit": {"type": "boolean", "default": false},
+        "auto_push": {"type": "boolean", "default": false},
         "max_fixes": {"type": "integer", "minimum": 0},
         "step_timeout": {"type": "string", "minLength": 1}
       }

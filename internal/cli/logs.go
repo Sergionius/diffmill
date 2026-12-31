@@ -84,6 +84,7 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 			}
 			if options.Follow {
 				fmt.Fprintln(out, "state:", statusState(d))
+				fmt.Fprint(out, publicationText(d.Publication))
 			} else if len(events) == 0 {
 				fmt.Fprintln(out, "no events found")
 			}

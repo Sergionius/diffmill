@@ -173,7 +173,7 @@ func detachedWorker(ctx context.Context) int {
 		return reply.Close()
 	}
 	if o.Command == "resume" {
-		return cli.ExitCode(cli.ForegroundResume(ctx, o, wd, deps, io.Discard).State)
+		return cli.ResultExitCode(cli.ForegroundResume(ctx, o, wd, deps, io.Discard))
 	}
-	return cli.ExitCode(cli.Foreground(ctx, o, wd, deps, io.Discard, nil).State)
+	return cli.ResultExitCode(cli.Foreground(ctx, o, wd, deps, io.Discard, nil))
 }

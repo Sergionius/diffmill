@@ -19,7 +19,7 @@ func checkerHelperArgv(mode string, args ...string) []string {
 
 func TestCheckerReturnsCommandResultAndLiteralArguments(t *testing.T) {
 	checker := NewChecker(NewRunner(TimeoutPolicy{CallTimeout: 10 * time.Second, GracePeriod: 10 * time.Millisecond}))
-	argv := checkerHelperArgv("literal", "two words", "$(not-a-command)", "юникод")
+	argv := checkerHelperArgv("literal", "two words", "$(not-a-command)", "Unicode Ω")
 	result, err := checker.Check(context.Background(), engine.CheckRequest{
 		Workdir: t.TempDir(),
 		Check:   engine.CheckSpec{Argv: argv},
@@ -27,7 +27,7 @@ func TestCheckerReturnsCommandResultAndLiteralArguments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check error: %v", err)
 	}
-	if result.ExitCode != 0 || !strings.Contains(result.Stdout, "two words|$(not-a-command)|юникод") {
+	if result.ExitCode != 0 || !strings.Contains(result.Stdout, "two words|$(not-a-command)|Unicode Ω") {
 		t.Fatalf("result: %+v", result)
 	}
 	if len(result.Stderr) != 0 {

@@ -1,6 +1,6 @@
 ---
 name: diffmill
-description: Use when the user asks to implement through Diffmill, set up a project, inspect, stop or resume a Diffmill run (сделай через diffmill, отдай в фабрику, настрой diffmill, продолжи запуск). Never invoke recursively from a Diffmill role.
+description: Use when the user asks to implement a change with Diffmill, delegate a task to the software factory, set up a project, or inspect, stop, or resume a Diffmill run. Never invoke recursively from a Diffmill role.
 ---
 
 # Diffmill
@@ -12,7 +12,7 @@ Use the installed `diffmill`, or a trusted `./bin/diffmill` in its own repositor
 - Translate the conversation into a concise task: goal, agreed decisions, scope, exclusions, acceptance criteria and checks. Do not make the user repeat known details. Ask only for missing decisions that materially affect the result.
 - Inspect `git status --short`, `diffmill doctor --json`, `diffmill config show --json`, and the project's steps in `diffmill.yaml`. Verify intended roles, checks and executable processors. Do not run unexpected destructive or publishing commands. The doctor only checks executable availability, not authentication.
 - For a setup request, if no project file exists use `diffmill init --detect --json`. Review the generated checks. Prefer personal models in the global config and project checks in YAML. Preserve existing settings, ask about unknown model choices, and never write secrets. `effort` is Pi-only. Validate with `diffmill config validate --json`.
-- Before a normal run use `diffmill preflight --json`. If blocked by trust, ask the **human** to run `diffmill trust` in their terminal after reviewing the commands. Never answer the prompt, write trust records, bypass a project config or silently switch providers. Do not stage, commit, push, clean, reset or stash user files without permission.
+- Before a normal run use `diffmill preflight --json`. If blocked by trust, ask the **human** to run `diffmill trust` in their terminal after reviewing the commands. Never answer the prompt, write trust records, bypass a project config or silently switch providers. Check `auto_commit` and `auto_push` before starting a run. Do not stage, commit, push, clean, reset or stash user files without permission, including through automatic Git actions.
 - If dirty, offer `--isolated` only if a fresh worktree at **committed HEAD** is appropriate. Local edits will not be included. If used, keep the exact returned `worktree_path` even on failure. Continue there for all commands. Trust is per root; if required, ask the user to confirm there, then retry in that directory **without** `--isolated`.
 
 ## Execute and observe
@@ -30,6 +30,6 @@ Keep the returned `run_id`. Tell the user once which task is running and where. 
 
 ## Finish or recover
 
-- Inspect the final diff and `logs RUN_ID --tail 20 --json`. Report run ID, outcome, checks, review, changed paths, and any required next action concisely. `accepted_with_baseline` means known failures remain. `unverified` is not acceptance. Do not claim a commit or publication.
+- Inspect the final diff and `logs RUN_ID --tail 20 --json`. Report run ID, outcome, checks, review, changed paths, and any required next action concisely. `accepted_with_baseline` means known failures remain. `unverified` is not acceptance. Report commits and pushes only when confirmed by `data.git` in the run or status response. An accepted run can still have a failed push.
 - On interruption inspect `recover RUN_ID --json`, status and Git changes. Recovery advice is conservative, not authorization. If requested and safe, use `resume RUN_ID --detach --json` with the original extra `--check` arguments in order. Never automatically retry a failed write or pass `--continue-partial` without explicit review and approval. Do not change project config to force recovery.
 - For an older build without structured output use `doctor`, foreground `run feature` with a single task argument, and `status RUN_ID`. Never invent unsupported flags.

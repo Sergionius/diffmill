@@ -22,6 +22,30 @@ func durationText(d time.Duration) string {
 	return minutes
 }
 
+func ResultExitCode(r engine.Result) int {
+	if r.Publication.Failed() {
+		return 1
+	}
+	return ExitCode(r.State)
+}
+
+func publicationText(p engine.Publication) string {
+	if p.Status == "" {
+		return ""
+	}
+	text := "git: " + p.Status + "\n"
+	if p.Commit != "" {
+		text += "commit: " + p.Commit + "\n"
+	}
+	if p.Status == "push_failed" {
+		text += "Local commit retained. Check the upstream before retrying git push.\n"
+	}
+	if p.Status == "commit_failed" || p.Status == "publication_unknown" {
+		text += "Check git status and git log before retrying manually.\n"
+	}
+	return text
+}
+
 func Report(r engine.Result) string {
 	var b strings.Builder
 	state := r.State
@@ -32,6 +56,7 @@ func Report(r engine.Result) string {
 		fmt.Fprintf(&b, "run: %s\n", r.RunID)
 	}
 	fmt.Fprintf(&b, "state: %s\n", state)
+	b.WriteString(publicationText(r.Publication))
 	legacyCommands := map[int]int{}
 	for _, stage := range r.History {
 		fmt.Fprintf(&b, "stage: %s", stage.Stage)
@@ -167,6 +192,8 @@ func safeReason(reason string) string {
 		return reason
 	case reason == engine.ErrBinaryChange.Error():
 		return engine.ErrBinaryChange.Error()
+	case reason == "auto_push requires a branch with a configured upstream", reason == "auto_push requires a single push URL":
+		return reason
 	case reason == "auto_save_plan requires a Git-ignored /docs/plans/ directory without symlinks":
 		return reason
 	case reason == "feature adapters are not configured":

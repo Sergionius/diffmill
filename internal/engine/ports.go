@@ -128,6 +128,9 @@ type ResumeArtifactStore interface {
 }
 
 type Dependencies struct {
+	Publisher         Publisher
+	RecordPublication func(RunID, Publication) error
+
 	Planner         Planner
 	Developer       Developer
 	Reviewer        Reviewer

@@ -142,7 +142,7 @@ func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
 	ws := Workspace{}
 	dir := gitTestRepo(t)
 	specials := []string{
-		"отчёт.txt",                         // cyrillic
+		"Ω-report.txt",                      // non-ASCII filename
 		"with space.txt",                    // space
 		filepath.FromSlash("see b/ref.txt"), // path containing the ` b/` sequence
 		"with\ttab.txt",                     // tab
@@ -163,10 +163,10 @@ func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Creation, deletion, rename, content change and mode change.
-	if err := os.WriteFile(filepath.Join(dir, "new файл.txt"), []byte("added\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "new file Ω.txt"), []byte("added\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, "отчёт.txt")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "Ω-report.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(dir, "with space.txt"), filepath.Join(dir, "with space v2.txt")); err != nil {
@@ -192,13 +192,13 @@ func TestChangedPathsSurviveSpecialCharacters(t *testing.T) {
 	got := append([]string(nil), comparison.ChangedPaths...)
 	sort.Strings(got)
 	want := []string{
-		"new файл.txt",
+		"new file Ω.txt",
 		"see b/ref.txt",
 		"with\ttab.txt",
 		"with\nnewline.txt",
 		"with space v2.txt",
 		"with space.txt",
-		"отчёт.txt",
+		"Ω-report.txt",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changed paths=%q, want %q", got, want)

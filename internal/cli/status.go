@@ -44,6 +44,7 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	}
 	fmt.Fprintf(out, "run: %s\nhead: %s\nplanner: %s\ndeveloper: %s\nreviewer: %s\nchecks: %s\nfixes: %d\n", details.RunID, details.Baseline.Head, details.Config.Planner, details.Config.Developer, details.Config.Reviewer, checks, details.Config.MaxFixes)
 	fmt.Fprintf(out, "state: %s\n", statusState(details))
+	fmt.Fprint(out, publicationText(details.Publication))
 	for _, entry := range details.History {
 		fmt.Fprintf(out, "stage: %s attempt=%d status=%s outcome=%s\n", entry.Kind, entry.Attempt, entry.Status, entry.Outcome)
 	}
