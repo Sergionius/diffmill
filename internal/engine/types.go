@@ -118,6 +118,22 @@ type DeveloperResult struct {
 type CheckSpec struct {
 	Name string
 	Argv []string
+	// Processor is the direct argv of an optional evidence processor. An empty
+	// value keeps the check on the ordinary strict path.
+	Processor []string
+}
+
+// ProcessorRequest carries one completed check invocation to an evidence
+// processor. Technical failures are not representable as a completed result:
+// callers must not invoke a processor for a check that never produced an exit.
+type ProcessorRequest struct {
+	Workdir   string
+	Processor []string
+	Check     CheckResult
+}
+
+type ProcessorResult struct {
+	Report domain.EvidenceReport
 }
 
 // CheckRequest carries exactly one configured check command: one Checker
@@ -132,7 +148,11 @@ type CheckResult struct {
 	Stdout      string
 	Stderr      string
 	Diagnostics string
-	Skipped     bool
+	// OutputComplete is true only when Runner delivered both streams without
+	// truncation or transport errors. It prevents processors from treating a
+	// partial command result as evidence.
+	OutputComplete bool
+	Skipped        bool
 }
 type ReviewRequest struct {
 	Task, Plan, Workdir, Diff string

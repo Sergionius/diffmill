@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,13 @@ func TestProcessHelper(t *testing.T) {
 		data, _ := io.ReadAll(os.Stdin)
 		fmt.Printf("args=%s input=%s\n", strings.Join(os.Args[idx+2:], "|"), string(data))
 		fmt.Fprintln(os.Stderr, "stderr-unicode: ё")
+	case "processor":
+		data, _ := io.ReadAll(os.Stdin)
+		var request map[string]any
+		if err := json.Unmarshal(data, &request); err != nil || request["version"] != float64(1) || request["exit_code"] != float64(3) {
+			os.Exit(8)
+		}
+		fmt.Print(`{"version":1,"complete":true,"items":[{"id":"test","status":"failed","issues":[{"id":"failure","fingerprint":"failure"}]}]}`)
 	case "fail":
 		time.Sleep(50 * time.Millisecond)
 		fmt.Fprintln(os.Stdout, "stdout failure")

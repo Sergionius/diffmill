@@ -21,6 +21,13 @@ type Checker interface {
 	Check(context.Context, CheckRequest) (CheckResult, error)
 }
 
+// Processor transforms one completed check result into a structured evidence
+// report. It is intentionally independent of project configuration and CLI
+// concerns; the composition root supplies the executable argv.
+type Processor interface {
+	Process(context.Context, ProcessorRequest) (ProcessorResult, error)
+}
+
 // Comparison is the typed result of comparing the original baseline with one
 // already captured snapshot: the full diff text and the changed paths. The
 // paths are reported by the adapter in machine-readable form, never parsed

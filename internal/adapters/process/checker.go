@@ -32,10 +32,11 @@ func (c Checker) Check(ctx context.Context, req engine.CheckRequest) (engine.Che
 		Stdin:      StdinSpec{Mode: StdinAbsent},
 	})
 	check := engine.CheckResult{
-		Argv:     argv,
-		ExitCode: result.ExitCode,
-		Stdout:   result.Stdout,
-		Stderr:   result.Stderr,
+		Argv:           argv,
+		ExitCode:       result.ExitCode,
+		Stdout:         result.Stdout,
+		Stderr:         result.Stderr,
+		OutputComplete: result.TechnicalError == nil,
 	}
 	if result.TechnicalError != nil {
 		return check, fmt.Errorf("check process: %w", result.TechnicalError)
