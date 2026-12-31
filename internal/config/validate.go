@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Sergionius/diffmill/internal/domain"
 	"gopkg.in/yaml.v3"
 )
 
@@ -21,7 +22,7 @@ func validateGlobal(root *yaml.Node) error {
 		return err
 	}
 	if n := field(m, "agents"); n != nil {
-		if err := validateAgents(n, "agents", false); err != nil {
+		if err := validateAgents(n, "agents"); err != nil {
 			return err
 		}
 	}
@@ -40,11 +41,10 @@ func validateProject(root *yaml.Node) error {
 		return err
 	}
 	agents := field(m, "agents")
-	if agents == nil {
-		return missing("agents")
-	}
-	if err := validateAgents(agents, "agents", true); err != nil {
-		return err
+	if agents != nil {
+		if err := validateAgents(agents, "agents"); err != nil {
+			return err
+		}
 	}
 	workflows := field(m, "workflows")
 	if workflows == nil {
@@ -64,7 +64,7 @@ func validateProject(root *yaml.Node) error {
 	return validateFeature(feature, "workflows.feature")
 }
 
-func validateAgents(node *yaml.Node, path string, required bool) error {
+func validateAgents(node *yaml.Node, path string) error {
 	m, err := mapping(node, path)
 	if err != nil {
 		return err
@@ -75,33 +75,30 @@ func validateAgents(node *yaml.Node, path string, required bool) error {
 	for _, role := range roleNames {
 		a := field(m, role)
 		if a == nil {
-			if required {
-				return missing(path + "." + role)
-			}
 			continue
 		}
-		if err := validateAgent(a, path+"."+role, required); err != nil {
+		if err := validateAgent(a, path+"."+role); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateAgent(node *yaml.Node, path string, required bool) error {
+func validateAgent(node *yaml.Node, path string) error {
 	m, err := mapping(node, path)
 	if err != nil {
 		return err
 	}
-	if err := onlyKeys(m, path, "engine", "model"); err != nil {
+	if err := onlyKeys(m, path, "engine", "model", "effort"); err != nil {
 		return err
 	}
 	engine := field(m, "engine")
 	model := field(m, "model")
-	if engine == nil && required {
-		return missing(path + ".engine")
-	}
-	if engine != nil && stringNode(engine, path+".engine") != nil {
-		return stringNode(engine, path+".engine")
+	effort := field(m, "effort")
+	if engine != nil {
+		if err := stringNode(engine, path+".engine"); err != nil {
+			return err
+		}
 	}
 	if engine != nil && engine.Value == "" {
 		return invalid(path+".engine", "empty string")
@@ -112,6 +109,17 @@ func validateAgent(node *yaml.Node, path string, required bool) error {
 		}
 		if model.Value == "" {
 			return invalid(path+".model", "empty string")
+		}
+	}
+	if effort != nil {
+		if err := stringNode(effort, path+".effort"); err != nil {
+			return err
+		}
+		if effort.Value == "" {
+			return invalid(path+".effort", "empty string")
+		}
+		if err := domain.ValidateEffort(effort.Value); err != nil {
+			return invalid(path+".effort", err.Error())
 		}
 	}
 	return nil

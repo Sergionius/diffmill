@@ -31,7 +31,7 @@ func TestProcessorRejectsTechnicalInputAndProcessorFailures(t *testing.T) {
 		t.Fatalf("input failure: %v", err)
 	}
 
-	_, err = p.Process(context.Background(), engine.ProcessorRequest{Processor: checkerHelperArgv("fail"), Check: engine.CheckResult{OutputComplete: true}})
+	_, err = p.Process(context.Background(), engine.ProcessorRequest{Processor: checkerHelperArgv("processor-fail"), Check: engine.CheckResult{OutputComplete: true}})
 	if !errors.As(err, &failure) || failure.Kind != ProcessorNonZeroExit {
 		t.Fatalf("exit failure: %v", err)
 	}

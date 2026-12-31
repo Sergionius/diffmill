@@ -34,7 +34,10 @@ type TrustCheck struct {
 	Processor []string
 }
 
-type TrustAgent struct{ Role, Engine, Model string }
+type TrustAgent struct {
+	Role, Engine, Model string
+	Effort              *string
+}
 
 type TrustIO struct {
 	In          io.Reader
@@ -99,9 +102,16 @@ func EnsureTrusted(ctx context.Context, store config.TrustStore, snapshot config
 func printTrustPrompt(w io.Writer, d TrustDetails) {
 	fmt.Fprintln(w, "Project configuration is not trusted.")
 	fmt.Fprintf(w, "\nProject: %s\nConfig:  %s\nSHA-256: %s\n", quote(d.Project), quote(d.Config), d.Hash)
+	if d.SourceTree != "" {
+		fmt.Fprintf(w, "Source tree: %s\n", quote(d.SourceTree))
+	}
 	fmt.Fprintln(w, "\nProject agents:")
 	for _, a := range d.Agents {
-		fmt.Fprintf(w, "  %s: engine=%s model=%s\n", quote(a.Role), quote(a.Engine), quote(a.Model))
+		fmt.Fprintf(w, "  %s: engine=%s model=%s", quote(a.Role), quote(a.Engine), quote(a.Model))
+		if a.Effort != nil {
+			fmt.Fprintf(w, " effort=%s", quote(*a.Effort))
+		}
+		fmt.Fprintln(w)
 	}
 	fmt.Fprintf(w, "\nLimits: max_fixes=%d step_timeout=%s\n", d.MaxFixes, quote(d.StepLimit))
 	fmt.Fprintln(w, "\nProject checks:")

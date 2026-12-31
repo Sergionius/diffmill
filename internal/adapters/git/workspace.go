@@ -43,6 +43,37 @@ func (Workspace) Root(ctx context.Context, dir string) (string, error) {
 	return canonical, nil
 }
 
+// ReadOnlyBaseline inspects the committed tree without writing the index.
+func (Workspace) ReadOnlyBaseline(ctx context.Context, dir string) (engine.Baseline, error) {
+	root, err := repositoryRoot(ctx, dir)
+	if err != nil {
+		return engine.Baseline{}, err
+	}
+	head, _, err := command(ctx, root, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return engine.Baseline{}, fmt.Errorf("%w", engine.ErrNoHead)
+	}
+	branch, err := currentBranch(ctx, root)
+	if err != nil {
+		return engine.Baseline{}, err
+	}
+	if err := operationInProgress(ctx, root); err != nil {
+		return engine.Baseline{}, err
+	}
+	status, stderr, err := command(ctx, root, nil, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return engine.Baseline{}, fmt.Errorf("cannot inspect working tree: %w", withGitOutput(err, stderr))
+	}
+	if strings.TrimSpace(status) != "" {
+		return engine.Baseline{}, fmt.Errorf("%w", engine.ErrDirtyWorkspace)
+	}
+	tree, stderr, err := command(ctx, root, nil, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return engine.Baseline{}, fmt.Errorf("cannot inspect committed tree: %w", withGitOutput(err, stderr))
+	}
+	return engine.Baseline{Head: strings.TrimSpace(head), Branch: branch, Index: strings.TrimSpace(tree), Root: root}, nil
+}
+
 func (Workspace) Baseline(ctx context.Context, dir string) (engine.Baseline, error) {
 	root, err := repositoryRoot(ctx, dir)
 	if err != nil {

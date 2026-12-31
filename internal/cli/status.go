@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
+	"time"
 
 	"github.com/Sergionius/diffmill/internal/engine"
 )
@@ -43,18 +43,7 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 		checks = "unknown"
 	}
 	fmt.Fprintf(out, "run: %s\nhead: %s\nplanner: %s\ndeveloper: %s\nreviewer: %s\nchecks: %s\nfixes: %d\n", details.RunID, details.Baseline.Head, details.Config.Planner, details.Config.Developer, details.Config.Reviewer, checks, details.Config.MaxFixes)
-	state := "unknown"
-	if details.Active {
-		state = "active"
-	} else if details.Checkpoint.FinalState != "" {
-		state = string(details.Checkpoint.FinalState)
-	} else if len(details.History) > 0 {
-		state = string(details.History[len(details.History)-1].Outcome)
-		if details.History[len(details.History)-1].Status == engine.InvocationStarted {
-			state = "interrupted"
-		}
-	}
-	fmt.Fprintf(out, "state: %s\n", state)
+	fmt.Fprintf(out, "state: %s\n", statusState(details))
 	for _, entry := range details.History {
 		fmt.Fprintf(out, "stage: %s attempt=%d status=%s outcome=%s\n", entry.Kind, entry.Attempt, entry.Status, entry.Outcome)
 	}
@@ -83,9 +72,86 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	return 0
 }
 
+func runStatusWait(ctx context.Context, options Options, out io.Writer, deps Dependencies) int {
+	if !options.RunID.Valid() {
+		if options.JSON {
+			jsonError(out, "invalid_run_id", 2)
+		}
+		return 2
+	}
+	if deps.History == nil {
+		if options.JSON {
+			jsonError(out, "history_unavailable", 1)
+		}
+		return 1
+	}
+	waitCtx := ctx
+	cancel := func() {}
+	if options.Timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, options.Timeout)
+		defer cancel()
+	}
+	for {
+		d, err := deps.History.LoadRunDetails(waitCtx, options.RunID)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				if options.JSON {
+					jsonError(out, "timeout", 1)
+				} else {
+					fmt.Fprintln(out, "state: failed\nreason: timeout")
+				}
+				return 1
+			}
+			if options.JSON {
+				jsonError(out, "run_not_found", 1)
+			}
+			return 1
+		}
+		if !d.Active {
+			if options.JSON {
+				return runStatusJSON(ctx, options, out, deps)
+			}
+			return runStatus(ctx, options, out, deps)
+		}
+		t := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-waitCtx.Done():
+			t.Stop()
+			if options.JSON {
+				jsonError(out, "timeout", 1)
+			} else {
+				fmt.Fprintln(out, "state: failed\nreason: timeout")
+			}
+			return 1
+		case <-t.C:
+		}
+	}
+}
+
+func runStop(ctx context.Context, options Options, out io.Writer, deps Dependencies) int {
+	// The production composition root supplies the local control operation. A
+	// generic dependency set cannot safely infer a worker identity or signal a PID.
+	if options.JSON {
+		jsonError(out, "stop_unavailable", 1)
+	} else {
+		fmt.Fprintln(out, "state: failed\nreason: stop unavailable")
+	}
+	return 1
+}
+
 func statusState(details engine.RunDetails) string {
 	if details.Active {
 		return "active"
 	}
-	return strings.TrimSpace(string(details.Checkpoint.Outcome))
+	if details.Checkpoint.FinalState != "" {
+		return string(details.Checkpoint.FinalState)
+	}
+	if len(details.History) == 0 {
+		return "unknown"
+	}
+	last := details.History[len(details.History)-1]
+	if last.Status == engine.InvocationStarted {
+		return "interrupted"
+	}
+	return string(last.Outcome)
 }

@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 const maxEvidenceBytes = 4 << 20
 
@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS runs (
   planner_model TEXT,
   developer_model TEXT,
   reviewer_model TEXT,
+  planner_effort TEXT,
+  developer_effort TEXT,
+  reviewer_effort TEXT,
   step_timeout INTEGER CHECK(step_timeout > 0),
   project_config_present INTEGER CHECK(project_config_present IN (0, 1)),
   project_config_sha256 TEXT,
@@ -171,6 +174,7 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 		}
 		for _, column := range []struct{ name, definition string }{
 			{"planner_model", "TEXT"}, {"developer_model", "TEXT"}, {"reviewer_model", "TEXT"},
+			{"planner_effort", "TEXT"}, {"developer_effort", "TEXT"}, {"reviewer_effort", "TEXT"},
 			{"step_timeout", "INTEGER CHECK(step_timeout > 0)"},
 			{"project_config_present", "INTEGER CHECK(project_config_present IN (0, 1))"},
 			{"project_config_sha256", "TEXT"}, {"project_checks", "INTEGER CHECK(project_checks >= 0)"},

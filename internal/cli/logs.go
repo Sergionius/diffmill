@@ -27,6 +27,9 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 		fmt.Fprintln(out, "state: failed\nreason: unable to read logs")
 		return 1
 	}
+	if options.Tail > 0 && len(events) > options.Tail {
+		events = events[len(events)-options.Tail:]
+	}
 	if len(events) == 0 {
 		if options.Attempt > 0 {
 			fmt.Fprintln(out, "state: failed\nreason: attempt not found")

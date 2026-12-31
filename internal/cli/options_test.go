@@ -7,6 +7,19 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
+func TestParseOptionsIsolatedIsRunOnlyAndUnique(t *testing.T) {
+	opts, err := ParseOptions([]string{"run", "feature", "task", "--isolated"})
+	if err != nil || !opts.Isolated {
+		t.Fatalf("isolated options = %+v, err=%v", opts, err)
+	}
+	if _, err := ParseOptions([]string{"run", "feature", "task", "--isolated", "--isolated"}); err == nil {
+		t.Fatal("duplicate --isolated accepted")
+	}
+	if _, err := ParseOptions([]string{"status", "--isolated"}); err == nil {
+		t.Fatal("--isolated accepted outside run")
+	}
+}
+
 func TestParseOptionsDefaults(t *testing.T) {
 	opts, err := ParseOptions([]string{"run", "feature", "добавить email"})
 	if err != nil {
@@ -109,6 +122,12 @@ func TestParseHistoryOptions(t *testing.T) {
 	}
 	if _, err := ParseOptions([]string{"logs", "abcdef0123456789", "--attempt", "0"}); err == nil {
 		t.Fatal("zero attempt accepted")
+	}
+}
+
+func TestParseOptionsRejectsRemovedPreflightTrustFlag(t *testing.T) {
+	if _, err := ParseOptions([]string{"preflight", "--trust"}); err == nil {
+		t.Fatal("preflight accepted removed --trust flag")
 	}
 }
 

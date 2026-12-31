@@ -34,6 +34,56 @@ func TestCreateProjectConfigAndRepeat(t *testing.T) {
 	}
 }
 
+func TestCreateProjectConfigDetectedPrefersMakeCheck(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("check:\n\techo ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path, suggestions, err := CreateProjectConfigDetected(root)
+	if err != nil || strings.Join(suggestions, " ") != "make check" {
+		t.Fatalf("path=%q suggestions=%v err=%v", path, suggestions, err)
+	}
+	project, err := DecodeProject(mustReadInit(t, path))
+	if err != nil || strings.Join(project.Workflows.Feature.Steps[2].Run, " ") != "make check" {
+		t.Fatalf("project=%+v err=%v", project, err)
+	}
+}
+
+func TestCreateProjectConfigDetectedNoMatchAndRepeatPreserveFile(t *testing.T) {
+	root := t.TempDir()
+	path, suggestions, err := CreateProjectConfigDetected(root)
+	if err != nil || len(suggestions) != 0 {
+		t.Fatalf("suggestions=%v err=%v", suggestions, err)
+	}
+	before := mustReadInit(t, path)
+	project, err := DecodeProject(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(project.Workflows.Feature.Steps) != 3 {
+		t.Fatalf("unreliable detection added a check: %+v", project.Workflows.Feature.Steps)
+	}
+	if _, _, err := CreateProjectConfigDetected(root); err == nil {
+		t.Fatal("repeat init succeeded")
+	}
+	after := mustReadInit(t, path)
+	if string(after) != string(before) {
+		t.Fatal("repeat init modified existing file")
+	}
+}
+
+func mustReadInit(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestCreateProjectConfigDoesNotFollowExistingSymlink(t *testing.T) {
 	root, target := t.TempDir(), filepath.Join(t.TempDir(), "target")
 	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {

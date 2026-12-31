@@ -30,9 +30,10 @@ func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, ba
 		return "", fmt.Errorf("begin create run: %w", err)
 	}
 	defer rollback(tx)
-	var plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree any
+	var plannerModel, developerModel, reviewerModel, plannerEffort, developerEffort, reviewerEffort, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree any
 	if config.ConfigVersion != 0 {
 		plannerModel, developerModel, reviewerModel = config.PlannerModel, config.DeveloperModel, config.ReviewerModel
+		plannerEffort, developerEffort, reviewerEffort = nullableString(config.PlannerEffort), nullableString(config.DeveloperEffort), nullableString(config.ReviewerEffort)
 		stepTimeout, projectPresent, projectSHA = int64(config.StepTimeout), boolInt(config.ProjectConfigPresent), config.ProjectConfigSHA256
 		projectChecks, cliChecks, configVersion = config.ProjectChecks, config.CLIChecks, config.ConfigVersion
 		if config.EvidenceEnabled {
@@ -41,11 +42,11 @@ func (s *SQLiteStore) CreateRun(ctx context.Context, config engine.RunConfig, ba
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs
 		(run_id, task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, check_count,
-		 planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256,
+		 planner_model, developer_model, reviewer_model, planner_effort, developer_effort, reviewer_effort, step_timeout, project_config_present, project_config_sha256,
 		 project_checks, cli_checks, config_version, evidence_contract_version, evidence_enabled, processor_source_tree, baseline_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `, string(id), config.Task, config.Planner, config.Developer,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `, string(id), config.Task, config.Planner, config.Developer,
 		config.Reviewer, config.MaxFixes, config.ContractVersion, config.ChecksFingerprint, nullableInt(config.CheckCount),
-		plannerModel, developerModel, reviewerModel, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree, string(data))
+		plannerModel, developerModel, reviewerModel, plannerEffort, developerEffort, reviewerEffort, stepTimeout, projectPresent, projectSHA, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled, sourceTree, string(data))
 	if err != nil {
 		return "", fmt.Errorf("insert run: %w", err)
 	}
@@ -63,20 +64,23 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 	var baseline engine.Baseline
 	var baselineJSON string
 	countExpr := "COALESCE(check_count,-1)"
-	m4Expr := "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version, evidence_contract_version, evidence_enabled, processor_source_tree"
+	m4Expr := "planner_model, developer_model, reviewer_model, planner_effort, developer_effort, reviewer_effort, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version, evidence_contract_version, evidence_enabled, processor_source_tree"
 	if s.legacyCounts {
 		countExpr = "-1"
 	}
 	if s.legacyM4 {
-		m4Expr = "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
+		m4Expr = "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
 	}
-	if s.legacyV4 {
-		m4Expr = "planner_model, developer_model, reviewer_model, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version"
+	if s.legacyV4 || s.legacyV5 {
+		m4Expr = "planner_model, developer_model, reviewer_model, NULL, NULL, NULL, step_timeout, project_config_present, project_config_sha256, project_checks, cli_checks, config_version"
+		if s.legacyV5 {
+			m4Expr += ", evidence_contract_version, evidence_enabled, processor_source_tree"
+		}
 	}
-	var plannerModel, developerModel, reviewerModel, projectSHA, sourceTree sql.NullString
+	var plannerModel, developerModel, reviewerModel, plannerEffort, developerEffort, reviewerEffort, projectSHA, sourceTree sql.NullString
 	var stepTimeout, projectPresent, projectChecks, cliChecks, configVersion, evidenceVersion, evidenceEnabled sql.NullInt64
 	row := s.db.QueryRowContext(ctx, `SELECT task, planner, developer, reviewer, max_fixes, contract_version, checks_fingerprint, `+countExpr+`, `+m4Expr+`, baseline_json FROM runs WHERE run_id = ?`, string(id))
-	scan := []any{&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &config.CheckCount, &plannerModel, &developerModel, &reviewerModel, &stepTimeout, &projectPresent, &projectSHA, &projectChecks, &cliChecks, &configVersion}
+	scan := []any{&config.Task, &config.Planner, &config.Developer, &config.Reviewer, &config.MaxFixes, &config.ContractVersion, &config.ChecksFingerprint, &config.CheckCount, &plannerModel, &developerModel, &reviewerModel, &plannerEffort, &developerEffort, &reviewerEffort, &stepTimeout, &projectPresent, &projectSHA, &projectChecks, &cliChecks, &configVersion}
 	if !s.legacyM4 && !s.legacyV4 {
 		scan = append(scan, &evidenceVersion, &evidenceEnabled, &sourceTree)
 	}
@@ -86,6 +90,15 @@ func (s *SQLiteStore) LoadRun(ctx context.Context, id engine.RunID) (engine.RunC
 			return engine.RunConfig{}, engine.Baseline{}, ErrNotFound
 		}
 		return engine.RunConfig{}, engine.Baseline{}, fmt.Errorf("load run: %w", err)
+	}
+	if plannerEffort.Valid {
+		config.PlannerEffort = plannerEffort.String
+	}
+	if developerEffort.Valid {
+		config.DeveloperEffort = developerEffort.String
+	}
+	if reviewerEffort.Valid {
+		config.ReviewerEffort = reviewerEffort.String
 	}
 	if plannerModel.Valid {
 		config.PlannerModel = plannerModel.String
@@ -156,7 +169,10 @@ func (s *SQLiteStore) ListRuns(ctx context.Context) ([]engine.RunSummary, error)
 		if err := rows.Scan(&id, &created, &state, &stage, &attempt); err != nil {
 			return nil, err
 		}
-		active := owner == engine.RunID(id) && state == "running"
+		active := owner == engine.RunID(id)
+		if active {
+			state = "running"
+		}
 		if state == "running" && !active {
 			state = "interrupted"
 		}
@@ -183,12 +199,16 @@ func (s *SQLiteStore) LoadRunDetails(ctx context.Context, id engine.RunID) (engi
 	if err != nil {
 		return engine.RunDetails{}, err
 	}
-	active := false
-	if len(history) > 0 {
-		active = owner == id && history[len(history)-1].Status == engine.InvocationStarted
-	}
+	active := owner == id
 	checks := config.CheckCount
 	return engine.RunDetails{RunID: id, Config: config, Baseline: baseline, History: history, Checkpoint: checkpoint, HasCheckpoint: hasCheckpoint, Active: active, Checks: checks}, nil
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func nullableInt(value int) any {

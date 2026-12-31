@@ -36,6 +36,12 @@ func TestProcessHelper(t *testing.T) {
 			os.Exit(8)
 		}
 		fmt.Print(`{"version":1,"complete":true,"items":[{"id":"test","status":"failed","issues":[{"id":"failure","fingerprint":"failure"}]}]}`)
+	case "processor-fail":
+		// Synchronize with the required stdin writer before testing exit status.
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			os.Exit(0)
+		}
+		os.Exit(3)
 	case "fail":
 		time.Sleep(50 * time.Millisecond)
 		fmt.Fprintln(os.Stdout, "stdout failure")

@@ -281,6 +281,7 @@ func newProviderDoubles(t *testing.T, mode string) (string, string) {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "events.log")
 	pi := `#!/bin/sh
+if [ -n "$FAKE_ARGS_LOG" ]; then printf 'pi-args %s\n' "$*" >> "$FAKE_ARGS_LOG"; fi
 line=$(IFS= read -r x; printf '%s' "$x")
 printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')

@@ -99,6 +99,9 @@ type RunConfig struct {
 	PlannerModel            string        `json:"planner_model,omitempty"`
 	DeveloperModel          string        `json:"developer_model,omitempty"`
 	ReviewerModel           string        `json:"reviewer_model,omitempty"`
+	PlannerEffort           string        `json:"planner_effort,omitempty"`
+	DeveloperEffort         string        `json:"developer_effort,omitempty"`
+	ReviewerEffort          string        `json:"reviewer_effort,omitempty"`
 	MaxFixes                int           `json:"max_fixes"`
 	StepTimeout             time.Duration `json:"step_timeout_ns,omitempty"`
 	ProjectConfigPresent    bool          `json:"project_config_present"`
@@ -173,6 +176,14 @@ func NewM5RunConfig(task, planner, developer, reviewer, plannerModel, developerM
 // ValidateRunConfig checks both legacy M3 records and complete M4 records.
 // A legacy record is intentionally not upgraded with invented values.
 func ValidateRunConfig(config RunConfig) error {
+	for _, item := range []struct {
+		provider string
+		effort   string
+	}{{config.Planner, config.PlannerEffort}, {config.Developer, config.DeveloperEffort}, {config.Reviewer, config.ReviewerEffort}} {
+		if item.effort != "" && (item.provider != "pi" || !domain.ValidEffort(item.effort)) {
+			return errors.New("invalid saved effort")
+		}
+	}
 	if strings.TrimSpace(config.Task) == "" || config.Planner == "" || config.Developer == "" || config.Reviewer == "" || config.MaxFixes < 0 || config.ContractVersion != ContractVersion {
 		return errors.New("invalid run configuration")
 	}

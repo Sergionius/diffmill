@@ -27,23 +27,28 @@ type Adapter struct {
 	executable string
 	model      string
 	modelSet   bool
+	effort     *string
 	runner     process.Runner
 }
 
 func New(executable string, runner process.Runner) Adapter {
-	return newAdapter(executable, "", false, runner)
+	return newAdapter(executable, "", false, nil, runner)
 }
 
 // NewWithModel constructs an adapter with an explicit, qualified Pi model.
 func NewWithModel(executable, model string, runner process.Runner) Adapter {
-	return newAdapter(executable, model, true, runner)
+	return newAdapter(executable, model, true, nil, runner)
 }
 
-func newAdapter(executable, model string, modelSet bool, runner process.Runner) Adapter {
+func NewWithModelAndEffort(executable, model string, effort *string, runner process.Runner) Adapter {
+	return newAdapter(executable, model, true, effort, runner)
+}
+
+func newAdapter(executable, model string, modelSet bool, effort *string, runner process.Runner) Adapter {
 	if executable == "" {
 		executable = defaultExecutable
 	}
-	return Adapter{executable: executable, model: model, modelSet: modelSet, runner: runner}
+	return Adapter{executable: executable, model: model, modelSet: modelSet, effort: effort, runner: runner}
 }
 
 func NewAdapter(executable string, runner process.Runner) Adapter { return New(executable, runner) }
@@ -124,7 +129,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	finish := sync.OnceFunc(func() { close(settled) })
 	result := a.runner.Run(ctx, process.Request{
 		Executable: a.executable,
-		Args:       piArgs(a.model, tools),
+		Args:       piArgsWithEffort(a.model, a.effort, tools),
 		Dir:        workdir,
 		Activity:   activity,
 		Watchdog:   true,
@@ -174,10 +179,15 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 	return parsed.final, nil
 }
 
-func piArgs(model string, tools []string) []string {
+func piArgs(model string, tools []string) []string { return piArgsWithEffort(model, nil, tools) }
+
+func piArgsWithEffort(model string, effort *string, tools []string) []string {
 	args := []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files"}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if effort != nil {
+		args = append(args, "--thinking", *effort)
 	}
 	return append(args, "--tools", strings.Join(tools, ","))
 }

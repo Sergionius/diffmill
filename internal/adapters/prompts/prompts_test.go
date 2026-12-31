@@ -92,7 +92,7 @@ func TestReviewPromptUsesMinimalCheckResultsAndExactJSONContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"review task", "review plan", "complete diff", "go", "short summary", "exactly one JSON object", "verdict", "findings"} {
+	for _, want := range []string{"review task", "review plan", "complete diff", "go", "short summary", "exactly one JSON object", `"verdict":"request-changes"`, `"verdict":"approve"`, "findings"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("review prompt does not contain %q: %s", want, prompt)
 		}

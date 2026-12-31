@@ -64,6 +64,18 @@ func AcquireWorkspaceLock(path string) (*WorkspaceLock, error) {
 	return &WorkspaceLock{file: file, path: path}, nil
 }
 
+// RegisterOwner publishes the durable run identity while the lock is held.
+// The descriptor, rather than the lock file's existence, remains the owner.
+func (l *WorkspaceLock) RegisterOwner(id engine.RunID) error {
+	if l == nil || l.file == nil || !validRunID(id) {
+		return fmt.Errorf("invalid workspace owner")
+	}
+	if _, err := l.file.WriteAt([]byte(id), 0); err != nil {
+		return err
+	}
+	return l.file.Truncate(int64(len(id)))
+}
+
 // UseWorkspaceLock ties production stage starts to the held descriptor. The
 // identifier is advisory and is ignored whenever the lock is not held.
 func (s *SQLiteStore) UseWorkspaceLock(l *WorkspaceLock) error {

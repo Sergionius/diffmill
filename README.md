@@ -2,7 +2,7 @@
 
 A local-first software factory for coding agents.
 
-## Current state: M5
+## Current state: M6 — agent-first CLI
 
 Diffmill runs a sequential, persistent `feature` workflow with independent planner, developer, and reviewer roles. M5 adds explicit, per-check evidence-based acceptance: a `processor` can turn a check's complete output into a strict structured report, which Diffmill compares with a validation baseline captured before Developer runs. The five supported provider CLIs are Pi (`pi`), Claude Code (`claude`), Codex CLI (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). There are no built-in model identifiers and no automatic provider or model fallback.
 
@@ -13,13 +13,31 @@ M1–M4 guarantees remain in force: each stage is a fresh invocation; the Engine
 From any directory inside a Git repository:
 
 ```sh
-diffmill init
-# edit diffmill.yaml and set models
-# prepare a clean working copy as required by the M3 policy
+diffmill init --detect
+# Set personal agents in global config.yaml or add agents in diffmill.yaml.
+# Review checks and ensure your working copy is clean.
+diffmill config validate
+diffmill trust
+diffmill preflight --json
 diffmill run feature "Добавить валидацию email"
 ```
 
-`diffmill init` finds the Git root and creates only `<git-root>/diffmill.yaml`. It never overwrites an existing file, creates runtime storage, invokes a provider, changes the Git index, or establishes trust. The generated file is an ordinary project file. Configure all three models and add only checks appropriate for the project. On first use, Diffmill displays the configuration and asks for explicit trust in an interactive terminal.
+For a dirty source tree, opt in to a retained worktree created from committed
+`HEAD`:
+
+```sh
+diffmill run feature "..." --isolated
+# or: diffmill run feature "..." --isolated --detach
+cd "$WORKTREE_PATH"  # use the exact worktree_path returned by Diffmill
+diffmill status RUN_ID
+```
+
+The new worktree is retained in a private temporary directory. Save the changes you want before the OS removes temporary files. Diffmill does not merge them. Only an untracked `diffmill.yaml` ignored in both roots is copied; other local edits and untracked files stay behind. Trust is never copied. If trust is required,
+enter the reported worktree, run `diffmill trust` interactively, then retry
+there without `--isolated` (use an absolute task-file path when needed).
+
+
+`diffmill init` finds the Git root and creates only `<git-root>/diffmill.yaml`; `diffmill init --detect` may add one conservative `make check` or `go test ./...` step. It never overwrites an existing file, creates runtime storage, invokes a provider, changes the Git index, or establishes trust. Configure all three models and add only checks appropriate for the project. On first use, Diffmill displays the configuration and asks for explicit trust in an interactive terminal.
 
 ## Configuration
 
@@ -46,11 +64,13 @@ agents:
     model: claude-opus-4-6
 ```
 
-The global file contains only role engines and models. It cannot contain workflows, checks, secrets, credentials, environment variables, or arbitrary process options. It is not created automatically.
+The global file contains only role engines, models, and optional Pi thinking effort. It cannot contain workflows, checks, secrets, credentials, environment variables, or arbitrary process options. It is not created automatically.
+
+Pi roles accept `effort: off|minimal|low|medium|high|xhigh|max` via `--thinking`. Omission leaves the Pi default unchanged. Use `--planner-effort`, `--developer-effort` or `--reviewer-effort` on `run feature` to override a level. The effective levels are saved for resume. Other providers reject effort.
 
 ### Project configuration
 
-The project file is always `<git-root>/diffmill.yaml`, even when the command starts in a nested directory. M4 accepts only version 1 and one `feature` workflow:
+The project file is always `<git-root>/diffmill.yaml`, even when the command starts in a nested directory. Use version 1 and one `feature` workflow. The entire `agents` block is optional when personal settings are already configured globally. `init --detect` leaves those settings inherited; plain `init` includes a role template:
 
 ```yaml
 version: 1
@@ -62,6 +82,7 @@ agents:
   developer:
     engine: pi
     model: openai-codex/gpt-5.2-mini
+    effort: high
   reviewer:
     engine: claude
     model: claude-opus-4-6
@@ -78,7 +99,7 @@ workflows:
     step_timeout: 15m
 ```
 
-The only valid step order is planner, developer, zero or more `run` steps, then reviewer. Each `run` is a non-empty argv array; it is executed directly without a shell. `max_fixes` is a non-negative integer, including `0`, and defaults to `2`. `step_timeout` is a positive Go duration and defaults to `15m`; it applies to each agent or check call. M4 does not discover checks automatically and does not support arbitrary workflows, extra roles, DAGs, loops, secrets, auth settings, or process options.
+The only valid step order is planner, developer, zero or more `run` steps, then reviewer. Each `run` is a non-empty argv array; it is executed directly without a shell. `max_fixes` is a non-negative integer, including `0`, and defaults to `2`. `step_timeout` is a positive Go duration and defaults to `15m`; it applies to each agent or check call. Runs never discover extra checks automatically. Diffmill does not support arbitrary workflows, extra roles, DAGs, loops, secrets, auth settings, or process options.
 
 ### Priority and provider changes
 
@@ -149,19 +170,48 @@ Project checks are restored from the unchanged, trusted project file. The saved 
 
 Runs created before M4 remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
 
+## Agent CLI
+
+Install or link [skills/diffmill](skills/diffmill/SKILL.md) in your client's skills directory. Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first; only the human approves project trust. Use an installed binary or `./bin/diffmill` after `make build`.
+
+These are alternative invocations, not a script to run multiple times:
+
+```sh
+diffmill run feature --task-file task.txt --json
+diffmill run feature --task-file - --json < task.txt
+diffmill run feature --task-file - --detach --json < task.txt
+diffmill status RUN_ID --wait --timeout 30s
+diffmill stop RUN_ID
+diffmill resume RUN_ID --detach
+diffmill status --json
+diffmill logs RUN_ID --tail 20 --json
+diffmill history --json
+diffmill recover RUN_ID --json
+```
+
+Each JSON command writes one `schema_version: 1` object to stdout. For detached execution on macOS/Linux, capture `run_id`, then use `status RUN_ID --wait --timeout 5m --json`. A successful status query means the record was read, **not** that the work was accepted. Inspect `state`, `next_action`, `data.stage`, `data.attempt` and `data.fixes_used`. A wait timeout (`error_code: timeout`) does not stop the worker. Use `stop` only for detached runs and verify the final status afterwards. It
+contains stable error codes and safe state/stage metadata only; tasks, argv,
+provider output, diagnostics, and secrets are never serialized. Task input is
+valid UTF-8, non-empty, and limited to 1 MiB. Foreground exit codes are 0 for
+accepted, 1 for failure/rejection, 2 for invalid CLI/input, 3 for unverified,
+and 130 for interruption. `recover` is advisory: its `next_action` is
+conservative and never claims acceptance or automatically continues partial
+work. A detached command returns only after durable registration and its local control socket are ready; `status --wait` can be used immediately. `--timeout` reports a structured timeout, and `stop RUN_ID` requests cancellation. Detached stdin is read once and bounded to 1 MiB; repository subdirectories use the Git root.
+
 ## Commands and help
 
 ```text
 diffmill init
 diffmill run feature <task> [--planner PROVIDER] [--developer PROVIDER] [--reviewer PROVIDER]
     [--planner-model MODEL] [--developer-model MODEL] [--reviewer-model MODEL]
+    [--planner-effort EFFORT] [--developer-effort EFFORT] [--reviewer-effort EFFORT]
     [--check 'command [args...]']...
 diffmill status [run-id]
 diffmill logs <run-id> [--attempt N]
 diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 
-Run `diffmill --help` for the same supported syntax. `doctor` reports executable availability only. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
+Run `diffmill --help` for the same supported syntax. Setup inspection is read-only and never creates `.diffmill/`, runs project commands, or prompts: `diffmill config show`, `diffmill config validate`, and `diffmill preflight` support `--json` (schema version 1). `diffmill schema` prints the standalone project JSON Schema. `diffmill init --detect` writes one conservative `make check` or `go test ./...` step when a reliable match exists; it never executes the suggestion. Use `diffmill trust` explicitly from an interactive terminal to approve the exact project, configuration, and processor source tree; JSON and noninteractive callers cannot approve trust. `doctor` reports executable availability only. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
 
 ## Evidence-based acceptance
 
@@ -241,11 +291,11 @@ state: accepted_with_baseline
 
 The `accepted_with_baseline` state is also preserved by `status` and `logs`; `resume` continues only the unconfirmed operation and keeps the original baseline.
 
-## Architecture and M5 boundary
+## Architecture and limits
 
 The Engine does not read YAML, user files, environment variables, or provider settings. The composition root loads and validates configuration, checks trust, resolves settings, and supplies ready dependencies. Adapters translate the selected model into their provider protocol. SQLite stores effective run configuration but is not the source of project trust.
 
-M4 does not add arbitrary workflows, parallel roles, a model catalog, credential management, sandboxing, automatic rollback, commits, publication, or proof that a pre-existing failing check is not a regression. That evidence remains an M5 concern; M4 preserves the strict M1–M3 acceptance and recovery guarantees instead of weakening them.
+Worktrees isolate edits, not permissions. Agents and checks still run with your user permissions. Diffmill does not automatically commit, merge, publish, roll back files or manage credentials.
 
 The root `docs/` tree is local planning documentation. Builds and tests do not depend on it.
 

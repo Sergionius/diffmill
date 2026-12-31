@@ -22,21 +22,21 @@ func TestEnsureTrustedPromptsAndPersistsExactSnapshot(t *testing.T) {
 	}
 	store := config.NewTrustStore(t.TempDir())
 	var out strings.Builder
-	err = EnsureTrusted(context.Background(), store, snapshot, TrustDetails{Project: root, Config: path, Hash: snapshot.Hash(), Agents: []TrustAgent{{Role: "planner", Engine: "pi", Model: "pi/model"}}, Checks: [][]string{{"go", "test", "./..."}, {"x\n", "a\t"}}}, TrustIO{In: strings.NewReader("y\n"), Out: &out, Interactive: true})
+	err = EnsureTrusted(context.Background(), store, snapshot, TrustDetails{Project: root, Config: path, Hash: snapshot.Hash(), SourceTree: "tree-exact", Agents: []TrustAgent{{Role: "planner", Engine: "pi", Model: "pi/model"}}, Checks: [][]string{{"go", "test", "./..."}, {"x\n", "a\t"}}}, TrustIO{In: strings.NewReader("y\n"), Out: &out, Interactive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "SHA-256:") || !strings.Contains(out.String(), `x\n`) || !strings.Contains(out.String(), `a\t`) {
+	if !strings.Contains(out.String(), "SHA-256:") || !strings.Contains(out.String(), `Source tree: "tree-exact"`) || !strings.Contains(out.String(), `x\n`) || !strings.Contains(out.String(), `a\t`) {
 		t.Fatalf("prompt=%q", out.String())
 	}
 	out.Reset()
 	if err := EnsureTrusted(context.Background(), config.NewTrustStore(t.TempDir()), snapshot, TrustDetails{Project: root, Config: path, Hash: snapshot.Hash(), CheckDetails: []TrustCheck{{Command: []string{"make", "test"}, Processor: []string{"parse"}}}}, TrustIO{In: strings.NewReader("n\n"), Out: &out, Interactive: true}); err == nil || !strings.Contains(out.String(), "mode: baseline") || !strings.Contains(out.String(), "Processors receive") {
 		t.Fatalf("baseline prompt=%q err=%v", out.String(), err)
 	}
-	if ok, err := store.Trusted(root, snapshot.Hash()); err != nil || !ok {
+	if ok, err := store.TrustedWithSourceTree(root, snapshot.Hash(), "tree-exact"); err != nil || !ok {
 		t.Fatalf("trusted=%v err=%v", ok, err)
 	}
-	if err := EnsureTrusted(context.Background(), store, snapshot, TrustDetails{Project: root}, TrustIO{In: strings.NewReader("n\n"), Out: io.Discard, Interactive: true}); err != nil {
+	if err := EnsureTrusted(context.Background(), store, snapshot, TrustDetails{Project: root, SourceTree: "tree-exact"}, TrustIO{In: strings.NewReader("n\n"), Out: io.Discard, Interactive: true}); err != nil {
 		t.Fatalf("repeat trust prompted or failed: %v", err)
 	}
 }

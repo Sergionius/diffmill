@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diffmill.dev/schema/project-v1.json",
+  "title": "Diffmill project configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "workflows"],
+  "properties": {
+    "version": {"const": 1},
+    "agents": {"$ref": "#/$defs/agents"},
+    "workflows": {
+      "type": "object", "additionalProperties": false, "required": ["feature"],
+      "properties": {"feature": {"$ref": "#/$defs/feature"}}
+    }
+  },
+  "$defs": {
+    "agent": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "engine": {"enum": ["pi", "claude", "codex", "omp", "opencode"]},
+        "model": {"type": "string", "minLength": 1},
+        "effort": {"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]}
+      },
+      "allOf": [{
+        "if": {
+          "required": ["engine"],
+          "properties": {"engine": {"enum": ["claude", "codex", "omp", "opencode"]}}
+        },
+        "then": {"not": {"required": ["effort"]}}
+      }]
+    },
+    "agents": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "planner": {"$ref": "#/$defs/agent"},
+        "developer": {"$ref": "#/$defs/agent"},
+        "reviewer": {"$ref": "#/$defs/agent"}
+      }
+    },
+    "argv": {
+      "type": "array", "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "agentStep": {
+      "type": "object", "additionalProperties": false,
+      "required": ["agent"],
+      "properties": {"agent": {"enum": ["planner", "developer", "reviewer"]}}
+    },
+    "runStep": {
+      "type": "object", "additionalProperties": false,
+      "required": ["run"],
+      "properties": {"run": {"$ref": "#/$defs/argv"}, "processor": {"$ref": "#/$defs/argv"}}
+    },
+    "step": {"oneOf": [{"$ref": "#/$defs/agentStep"}, {"$ref": "#/$defs/runStep"}]},
+    "feature": {
+      "type": "object", "additionalProperties": false, "required": ["steps"],
+      "properties": {
+        "steps": {"type": "array", "minItems": 3, "items": {"$ref": "#/$defs/step"}},
+        "max_fixes": {"type": "integer", "minimum": 0},
+        "step_timeout": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

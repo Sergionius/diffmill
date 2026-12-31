@@ -24,6 +24,7 @@ const (
 type AgentConfig struct {
 	Engine string  `yaml:"engine"`
 	Model  *string `yaml:"model,omitempty"`
+	Effort *string `yaml:"effort,omitempty"`
 }
 
 type AgentsConfig struct {

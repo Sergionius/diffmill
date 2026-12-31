@@ -37,6 +37,7 @@ const (
 type RoleSettings struct {
 	Provider Provider
 	Model    string
+	Effort   *string
 }
 
 // Check is an argv-preserving check command.
@@ -60,9 +61,10 @@ type EffectiveConfig struct {
 // CLIOverrides is the explicit portion of command-line configuration. Nil
 // pointers mean that the corresponding flag was not supplied.
 type CLIOverrides struct {
-	Planner, Developer, Reviewer                *Provider
-	PlannerModel, DeveloperModel, ReviewerModel *string
-	Checks                                      []Check
+	Planner, Developer, Reviewer                   *Provider
+	PlannerModel, DeveloperModel, ReviewerModel    *string
+	PlannerEffort, DeveloperEffort, ReviewerEffort *string
+	Checks                                         []Check
 }
 
 // ResolveInput contains already validated documents from the available lower
@@ -87,14 +89,20 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 		if in.Project != nil {
 			applyAgent(&setting, in.Project.Agents.Get(role))
 		}
-		provider, model := cliRole(in.CLI, role)
+		provider, model, effort := cliRole(in.CLI, role)
 		if provider != nil {
 			if *provider != setting.Provider {
-				setting.Provider, setting.Model = *provider, ""
+				setting.Provider, setting.Model, setting.Effort = *provider, "", nil
 			}
 		}
 		if model != nil {
 			setting.Model = *model
+		}
+		if effort != nil {
+			setting.Effort = effort
+		}
+		if setting.Effort != nil && setting.Provider != ProviderPi {
+			return EffectiveConfig{}, diagnostic{fmt.Errorf("%s effort: only supported with pi", role)}
 		}
 		if err := validateProvider(setting.Provider); err != nil {
 			return EffectiveConfig{}, diagnostic{fmt.Errorf("%s: unsupported provider", role)}
@@ -140,7 +148,7 @@ func applyAgent(dst *RoleSettings, source AgentConfig) {
 	if source.Engine != "" {
 		p := Provider(source.Engine)
 		if p != dst.Provider {
-			dst.Provider, dst.Model = p, ""
+			dst.Provider, dst.Model, dst.Effort = p, "", nil
 		} else {
 			dst.Provider = p
 		}
@@ -148,18 +156,21 @@ func applyAgent(dst *RoleSettings, source AgentConfig) {
 	if source.Model != nil {
 		dst.Model = *source.Model
 	}
+	if source.Effort != nil {
+		dst.Effort = source.Effort
+	}
 }
 
-func cliRole(c CLIOverrides, role Role) (*Provider, *string) {
+func cliRole(c CLIOverrides, role Role) (*Provider, *string, *string) {
 	switch role {
 	case Planner:
-		return c.Planner, c.PlannerModel
+		return c.Planner, c.PlannerModel, c.PlannerEffort
 	case Developer:
-		return c.Developer, c.DeveloperModel
+		return c.Developer, c.DeveloperModel, c.DeveloperEffort
 	case Reviewer:
-		return c.Reviewer, c.ReviewerModel
+		return c.Reviewer, c.ReviewerModel, c.ReviewerEffort
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func cloneChecks(in []Check) []Check {

@@ -12,6 +12,6 @@ ALLOWED ACTIONS
 
 RESULT FORMAT
 - Return exactly one JSON object with exactly these fields: "verdict" and "findings".
-- "verdict" must be "approve" or "request_changes".
+- Use "verdict":"approve" only with an empty findings array. Otherwise use "verdict":"request-changes" with at least one non-empty finding.
 - "findings" must be an array of strings.
 - Return no Markdown, explanation, or surrounding text.

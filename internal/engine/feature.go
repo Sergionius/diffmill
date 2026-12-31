@@ -332,6 +332,11 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 		if err := s.verifyRecovery(ctx); err != nil {
 			return terminalError(ctx, err, "invalid recovery artifacts or workspace changed unexpectedly"), true
 		}
+		if s.deps.Ready != nil {
+			if err := s.deps.Ready(ctx, s.runID); err != nil {
+				return Result{State: domain.Failed, Reason: "readiness failed"}, true
+			}
+		}
 		return Result{}, false
 	}
 	baseline, err := s.deps.Workspace.Baseline(ctx, s.req.Workdir)
@@ -347,6 +352,11 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 	s.baseline = baseline
 	if err := s.ensurePersistentRun(ctx); err != nil {
 		return persistenceFailure(ctx, err), true
+	}
+	if s.deps.Ready != nil {
+		if err := s.deps.Ready(ctx, s.runID); err != nil {
+			return Result{State: domain.Failed, Reason: "readiness failed"}, true
+		}
 	}
 	if strings.TrimSpace(baseline.Root) != "" {
 		s.req.Workdir = baseline.Root

@@ -11,6 +11,63 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
+func TestM4ResumeKeepsSavedEffortsAfterGlobalChange(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir := newProductionRepository(t)
+	bin, _ := newProviderDoubles(t, "accept")
+	withPath(t, bin)
+	argsLog := filepath.Join(t.TempDir(), "pi-args.log")
+	t.Setenv("FAKE_ARGS_LOG", argsLog)
+	userDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(userDir, "diffmill", "config.yaml")
+	if err := os.WriteFile(global, []byte("version: 1\nagents:\n  planner: {engine: pi, model: test/planner, effort: high}\n  developer: {engine: pi, model: test/developer, effort: off}\n  reviewer: {engine: claude, model: test/reviewer}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := execCommandForCrash(t, dir, "implement")
+	data, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 81 {
+		t.Fatalf("crash=%v output=%s", err, data)
+	}
+	id := workflowID(t, string(data))
+	store, err := openProductionStorage(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := store.store.LoadRun(t.Context(), mustRunID(id))
+	_ = store.close()
+	if err != nil || before.PlannerEffort != "high" || before.DeveloperEffort != "off" {
+		t.Fatalf("saved efforts=%+v err=%v", before, err)
+	}
+	if err := os.WriteFile(global, []byte("version: 1\nagents:\n  planner: {engine: pi, model: test/changed, effort: low}\n  developer: {engine: pi, model: test/changed, effort: max}\n  reviewer: {engine: claude, model: test/changed}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if out := workflowCLI(t, 0, "resume", id, "--check", "fake-check first", "--check", "fake-check second"); !strings.Contains(out, "state: accepted") {
+		t.Fatal(out)
+	}
+	store, err = openProductionStorage(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := store.store.LoadRun(t.Context(), mustRunID(id))
+	_ = store.close()
+	if err != nil || after != before {
+		t.Fatalf("resume changed saved config: before=%+v after=%+v err=%v", before, after, err)
+	}
+	captured := string(mustProductionRead(t, argsLog))
+	if !strings.Contains(captured, "--thinking high") || !strings.Contains(captured, "--thinking off") {
+		t.Fatalf("resumed Pi args lost saved efforts: %q", captured)
+	}
+	if strings.Contains(captured, "--thinking low") || strings.Contains(captured, "--thinking max") {
+		t.Fatalf("resume consulted changed global effort: %q", captured)
+	}
+}
+
 func TestM4ResumeKeepsSavedModelsAfterGlobalChange(t *testing.T) {
 	if isolated(t) {
 		return

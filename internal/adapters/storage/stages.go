@@ -47,10 +47,7 @@ func (s *SQLiteStore) BeginStage(ctx context.Context, runID engine.RunID, start 
 		return fmt.Errorf("record stage start: %w", err)
 	}
 	if s.lock != nil {
-		if s.lock.file == nil {
-			return fmt.Errorf("workspace lock released")
-		}
-		if _, err := s.lock.file.WriteAt([]byte(runID), 0); err != nil {
+		if err := s.lock.RegisterOwner(runID); err != nil {
 			return err
 		}
 	}

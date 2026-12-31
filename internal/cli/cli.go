@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 
 	"github.com/Sergionius/diffmill/internal/adapters/git"
@@ -21,16 +22,24 @@ type Dependencies = engine.Dependencies
 type DependencyFactory func(context.Context, string, Options) (Dependencies, func() error, error)
 
 func Run(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, deps Dependencies) int {
-	return runParsed(ctx, args, workdir, version, out, errOut, func(context.Context, string, Options) (Dependencies, func() error, error) {
+	return RunWithFactoryInput(ctx, args, workdir, version, out, errOut, os.Stdin, func(context.Context, string, Options) (Dependencies, func() error, error) {
 		return deps, nil, nil
 	})
 }
 
 func RunWithFactory(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, factory DependencyFactory) int {
-	return runParsed(ctx, args, workdir, version, out, errOut, factory)
+	return RunWithFactoryInput(ctx, args, workdir, version, out, errOut, os.Stdin, factory)
 }
 
-func runParsed(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, factory DependencyFactory) int {
+func RunWithFactoryInput(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, stdin io.Reader, factory DependencyFactory) int {
+	return RunWithFactoryInputAndSetup(ctx, args, workdir, version, out, errOut, stdin, factory, nil)
+}
+
+func RunWithFactoryInputAndSetup(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, stdin io.Reader, factory DependencyFactory, setup SetupHandler) int {
+	return runParsed(ctx, args, workdir, version, out, errOut, stdin, factory, setup)
+}
+
+func runParsed(ctx context.Context, args []string, workdir, version string, out, errOut io.Writer, stdin io.Reader, factory DependencyFactory, setup SetupHandler) int {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")) {
 		fmt.Fprint(out, Help)
 		return 0
@@ -39,45 +48,111 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		fmt.Fprintln(out, "diffmill", version)
 		return 0
 	}
-	if len(args) == 1 && args[0] == "doctor" {
+	if (len(args) == 1 && args[0] == "doctor") || (len(args) == 2 && args[0] == "doctor" && args[1] == "--json") {
+		if hasJSONFlag(args) {
+			doctorJSON(out)
+			return 0
+		}
 		doctor(out)
 		return 0
 	}
+	jsonMode := hasJSONFlag(args)
 	options, err := ParseOptions(args)
 	if err != nil {
+		if jsonMode {
+			jsonError(out, "invalid_arguments", 2)
+			return 2
+		}
 		fmt.Fprintln(errOut, err)
 		fmt.Fprint(errOut, Help)
 		return 2
 	}
+	if isSetupCommand(options.Command) && setup != nil {
+		return renderSetup(out, errOut, setup(ctx, workdir, options, stdin, out, errOut), options.JSON)
+	}
 	if options.Command == "init" {
 		root, err := (git.Workspace{}).Root(ctx, workdir)
 		if err != nil {
+			if options.JSON {
+				jsonError(out, "repository_unavailable", 1)
+				return 1
+			}
 			fmt.Fprintln(out, "state: failed")
 			fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
 			return 1
 		}
 		path, err := config.CreateProjectConfig(root)
 		if err != nil {
+			if options.JSON {
+				jsonError(out, "configuration_failed", 1)
+				return 1
+			}
 			fmt.Fprintln(out, "state: failed")
 			fmt.Fprintln(out, "reason: "+safeReason(err.Error()))
 			return 1
 		}
+		if options.JSON {
+			encodeJSON(out, JSONResponse{OK: true, ExitCode: 0})
+			return 0
+		}
 		fmt.Fprintf(out, config.InitInstructions, path)
 		return 0
 	}
+	worktreePath := ""
+	if options.Command == "run" {
+		prepared, preparedRoot, prepareErr := PrepareIsolatedRun(ctx, options, workdir, stdin)
+		if prepareErr != nil {
+			path := IsolationWorktreePath(prepareErr)
+			exit := 2
+			code := "invalid_task"
+			if IsIsolationError(prepareErr) || path != "" {
+				exit, code = 1, "isolation_failed"
+				if jsonErrorCode(prepareErr) == "trust_required" {
+					code = "trust_required"
+				}
+			}
+			if options.JSON {
+				encodeJSON(out, JSONResponse{OK: false, ErrorCode: code, Reason: safeJSONReason(prepareErr.Error()), WorktreePath: path, NextAction: isolationNextAction(prepareErr, path), ExitCode: exit})
+				return exit
+			}
+			fmt.Fprintln(errOut, prepareErr)
+			if path != "" {
+				fmt.Fprintln(out, "worktree: "+path)
+			}
+			return exit
+		}
+		options, workdir = prepared, preparedRoot
+		if options.Isolated {
+			worktreePath = workdir
+		}
+	}
 	if factory == nil {
+		if options.JSON {
+			jsonError(out, "provider_unavailable", 1)
+			return 1
+		}
 		fmt.Fprintln(out, "state: failed")
 		fmt.Fprintln(out, "reason: provider unavailable")
+		if worktreePath != "" {
+			fmt.Fprintln(out, "worktree: "+worktreePath)
+		}
 		return 1
 	}
 	deps, cleanup, err := factory(ctx, workdir, options)
 	if err != nil {
+		if options.JSON {
+			encodeJSON(out, JSONResponse{OK: false, ErrorCode: jsonErrorCode(err), Reason: safeJSONReason(err.Error()), WorktreePath: worktreePath, NextAction: isolationNextAction(err, worktreePath), ExitCode: 1})
+			return 1
+		}
 		fmt.Fprintln(out, "state: failed")
 		reason, ok := config.Diagnostic(err)
 		if !ok {
 			reason = safeReason(err.Error())
 		}
 		fmt.Fprintln(out, "reason: "+reason)
+		if worktreePath != "" {
+			fmt.Fprintln(out, "worktree: "+worktreePath)
+		}
 		return 1
 	}
 	if cleanup == nil {
@@ -86,26 +161,44 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	defer cleanup()
 	// Progress warnings, such as the skipped-checks notice, go to stderr
 	// while the run is still executing.
-	if options.Command == "status" {
+	if options.Command == "status" || options.Command == "history" {
+		if options.Wait {
+			return runStatusWait(ctx, options, out, deps)
+		}
+		if options.JSON {
+			return runStatusJSON(ctx, options, out, deps)
+		}
 		return runStatus(ctx, options, out, deps)
 	}
+	if options.Command == "stop" {
+		return runStop(ctx, options, out, deps)
+	}
 	if options.Command == "logs" {
+		if options.JSON {
+			return runLogsJSON(ctx, options, out, deps)
+		}
 		return runLogs(ctx, options, out, deps)
+	}
+	if options.Command == "recover" {
+		return runRecover(ctx, options, out, deps)
 	}
 	if options.Command == "resume" {
 		return runResume(ctx, options, workdir, out, errOut, deps)
 	}
-	if options.Checks != nil && deps.Checks == nil {
-		deps.Checks = options.Checks
+	if options.JSON {
+		errOut = io.Discard
 	}
-	policy := domain.DefaultPolicy()
-	if deps.RunConfig.ConfigVersion != 0 {
-		policy = domain.WithMaxFixes(deps.RunConfig.MaxFixes)
+	result := Foreground(ctx, options, workdir, deps, errOut, func(id engine.RunID) {
+		if !options.JSON {
+			fmt.Fprintf(out, "run: %s\n", id)
+		}
+	})
+	if options.JSON {
+		return jsonResultWithPath(out, result, worktreePath)
 	}
-	result := engine.Run(ctx, engine.RunRequest{
-		Task: options.Task, Workdir: workdir, Policy: policy, Warnings: errOut,
-		OnRunCreated: func(id engine.RunID) { fmt.Fprintf(out, "run: %s\n", id) },
-	}, deps)
+	if worktreePath != "" {
+		fmt.Fprintln(out, "worktree: "+worktreePath)
+	}
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)
 }
@@ -114,16 +207,26 @@ const Help = `Diffmill — local-first software factory for coding agents
 
 Usage:
   diffmill [--help | --version | doctor]
-  diffmill init
-  diffmill run feature <task>
+  diffmill init [--detect]
+  diffmill config show [--json]
+  diffmill config validate [--json]
+  diffmill preflight [--json]
+  diffmill trust
+  diffmill schema [--json]
+  diffmill run feature <task> [--detach] [--isolated] [--json]
+  diffmill run feature --task-file PATH|- [--detach] [--isolated] [--json]
       [--planner pi|claude|codex|omp|opencode]
       [--developer pi|claude|codex|omp|opencode]
       [--reviewer pi|claude|codex|omp|opencode]
       [--planner-model MODEL] [--developer-model MODEL] [--reviewer-model MODEL]
+      [--planner-effort EFFORT] [--developer-effort EFFORT] [--reviewer-effort EFFORT]
       [--check 'command [args...]']...
-  diffmill status [run-id]
-  diffmill logs <run-id> [--attempt N]
-  diffmill resume <run-id> [--continue-partial]
+  diffmill status [run-id] [--wait] [--timeout 30s] [--json]
+  diffmill stop <run-id> [--json]
+  diffmill logs <run-id> [--attempt N] [--tail N] [--json]
+  diffmill history [--json]
+  diffmill recover <run-id> [--json]
+  diffmill resume <run-id> [--continue-partial] [--json]
       [--check 'command [args...]']...
 
 Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured
@@ -135,8 +238,36 @@ versioned evidence comparison for that check; checks without it remain strict.
 Providers are selected independently; checks execute directly from the Git root,
 without shell interpretation. Run diffmill init to create the project template.
 Evidence acceptance may report accepted_with_baseline (exit 0) when only confirmed
-pre-existing issues remain.
+pre-existing issues remain. JSON mode emits one schema_version=1 object on stdout,
+with no task, argv, provider output, diagnostics, or secrets. Task files and stdin
+are bounded to 1 MiB and must contain non-empty UTF-8 text.
 `
+
+func isSetupCommand(command string) bool {
+	return command == "schema" || command == "config show" || command == "config validate" || command == "preflight" || command == "trust" || command == "init"
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--json" {
+			return true
+		}
+	}
+	return false
+}
+
+func doctorJSON(out io.Writer) {
+	type tool struct {
+		Name      string `json:"name"`
+		Available bool   `json:"available"`
+	}
+	var tools []tool
+	for _, name := range []string{"git", "pi", "codex", "claude", "omp", "opencode", "grok", "orca", "cdt"} {
+		_, err := exec.LookPath(name)
+		tools = append(tools, tool{name, err == nil})
+	}
+	encodeJSON(out, JSONResponse{OK: true, ExitCode: 0, Data: tools})
+}
 
 func doctor(out io.Writer) {
 	for _, tool := range []string{"git", "pi", "codex", "claude", "omp", "opencode", "grok", "orca", "cdt"} {

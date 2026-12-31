@@ -143,4 +143,7 @@ type Dependencies struct {
 	// RunConfig is the immutable production configuration used when creating
 	// the durable run record.
 	RunConfig RunConfig
+	// Ready is called exactly once after durable run preparation and before any
+	// provider invocation. Detached workers use it to complete registration.
+	Ready func(context.Context, RunID) error
 }

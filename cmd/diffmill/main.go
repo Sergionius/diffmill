@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -26,6 +28,32 @@ func run(args []string, out, errOut io.Writer) int {
 }
 
 func runContext(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if len(args) == 1 && args[0] == "--diffmill-detached-worker" {
+		return detachedWorker(ctx)
+	}
 	workdir, _ := os.Getwd()
-	return cli.RunWithFactory(ctx, args, workdir, version, out, errOut, productionRuntimeDependencies)
+	if options, err := cli.ParseOptions(args); err == nil {
+		if options.Detach {
+			return launchDetached(ctx, options, workdir, out, os.Stdin)
+		}
+		if options.Command == "stop" {
+			err := requestStop(workdir, options.RunID)
+			if err != nil {
+				if options.JSON {
+					_ = json.NewEncoder(out).Encode(cli.JSONResponse{SchemaVersion: 1, ErrorCode: "stop_failed", ExitCode: 1})
+				} else {
+					fmt.Fprintln(errOut, "state: failed")
+					fmt.Fprintln(errOut, "reason: "+err.Error())
+				}
+				return 1
+			}
+			if options.JSON {
+				fmt.Fprintln(out, `{"schema_version":1,"ok":true,"run_id":"`+string(options.RunID)+`","state":"cancellation_requested","exit_code":0}`)
+			} else {
+				fmt.Fprintln(out, "cancellation requested")
+			}
+			return 0
+		}
+	}
+	return cli.RunWithFactoryInputAndSetup(ctx, args, workdir, version, out, errOut, os.Stdin, productionRuntimeDependencies, productionSetup)
 }

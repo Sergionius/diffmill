@@ -5,29 +5,35 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
-func runResume(ctx context.Context, options Options, workdir string, out, errOut io.Writer, deps Dependencies) int {
-	if deps.Persistence == nil {
-		fmt.Fprintln(out, "state: failed\nreason: persistence unavailable")
-		return 1
-	}
+// ResumeChecksMatch applies the same check identity rules to foreground and detached runs.
+func ResumeChecksMatch(options Options, deps Dependencies) bool {
 	fingerprint, err := engine.ChecksFingerprint(deps.Checks)
-	if err != nil {
-		fmt.Fprintln(out, "state: failed\nreason: invalid checks")
+	return err == nil && fingerprint == deps.RunConfig.ChecksFingerprint && len(deps.Checks) == deps.RunConfig.CheckCount && len(options.Checks) == deps.RunConfig.CLIChecks
+}
+
+func runResume(ctx context.Context, options Options, workdir string, out, errOut io.Writer, deps Dependencies) int {
+	if deps.Persistence == nil || !ResumeChecksMatch(options, deps) {
+		code, reason := "resume_validation_failed", "checks do not match original run"
+		if deps.Persistence == nil {
+			code, reason = "persistence_unavailable", "persistence unavailable"
+		}
+		if options.JSON {
+			jsonError(out, code, 1)
+		} else {
+			fmt.Fprintln(out, "state: failed\nreason: "+reason)
+		}
 		return 1
 	}
-	if deps.RunConfig.ChecksFingerprint != fingerprint || len(deps.Checks) != deps.RunConfig.CheckCount || len(options.Checks) != deps.RunConfig.CLIChecks {
-		fmt.Fprintln(out, "state: failed\nreason: checks do not match original run")
-		return 1
+	if options.JSON {
+		errOut = io.Discard
 	}
-	result := engine.Resume(ctx, engine.RunRequest{
-		Task: deps.RunConfig.Task, Workdir: workdir, RunID: options.RunID,
-		Policy: domain.WithMaxFixes(deps.RunConfig.MaxFixes), Warnings: errOut,
-		ContinuePartial: options.ContinuePartial,
-	}, deps)
+	result := ForegroundResume(ctx, options, workdir, deps, errOut)
+	if options.JSON {
+		return jsonResult(out, result)
+	}
 	fmt.Fprint(out, Report(result))
 	return ExitCode(result.State)
 }

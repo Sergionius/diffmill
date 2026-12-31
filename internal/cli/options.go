@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Sergionius/diffmill/internal/config"
+	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
@@ -34,10 +36,14 @@ const (
 // Options contains the validated, provider-independent configuration of a run.
 type Options struct {
 	Command         string
+	JSON            bool
 	RunID           engine.RunID
 	Attempt         int
+	Tail            int
 	ContinuePartial bool
+	Detect          bool
 	Task            string
+	TaskFile        string
 	Planner         Provider
 	Developer       Provider
 	Reviewer        Provider
@@ -47,19 +53,73 @@ type Options struct {
 	PlannerModel    *string
 	DeveloperModel  *string
 	ReviewerModel   *string
+	PlannerEffort   *string
+	DeveloperEffort *string
+	ReviewerEffort  *string
 	Checks          []engine.CheckSpec
+	Detach          bool
+	Isolated        bool
+	Wait            bool
+	Timeout         time.Duration
 }
 
 // ParseOptions validates CLI arguments without starting an executor or running
 // any command. The task is one already-tokenized CLI argument; --check values
 // are parsed as command lines without shell interpretation.
 func ParseOptions(args []string) (Options, error) {
-	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude}
-	if len(args) >= 1 && args[0] == "init" {
-		if len(args) != 1 {
-			return Options{}, fmt.Errorf("init accepts no arguments")
+	jsonMode, filtered := extractJSONFlag(args)
+	args = filtered
+	for _, arg := range args {
+		if arg == "--isolated" && !(len(args) >= 2 && args[0] == "run" && args[1] == "feature") {
+			return Options{}, fmt.Errorf("--isolated is only valid for run feature")
 		}
-		return Options{Command: "init"}, nil
+	}
+	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude, JSON: jsonMode}
+	if len(args) >= 1 && args[0] == "init" {
+		opts := Options{Command: "init", JSON: jsonMode}
+		if len(args) == 2 && args[1] == "--detect" {
+			opts.Detect = true
+			return opts, nil
+		}
+		if len(args) != 1 {
+			return Options{}, fmt.Errorf("init accepts only --detect")
+		}
+		return opts, nil
+	}
+	if len(args) > 0 && args[0] == "schema" {
+		if len(args) != 1 {
+			return Options{}, fmt.Errorf("schema accepts no arguments")
+		}
+		return Options{Command: "schema", JSON: jsonMode}, nil
+	}
+	if len(args) > 0 && (args[0] == "trust" || args[0] == "preflight" || args[0] == "config") {
+		opts := Options{Command: args[0], JSON: jsonMode}
+		start := 1
+		if args[0] == "config" {
+			if len(args) < 2 || (args[1] != "show" && args[1] != "validate") {
+				return Options{}, fmt.Errorf("config requires show or validate")
+			}
+			opts.Command = "config " + args[1]
+			start = 2
+		}
+		if len(args) > start {
+			return Options{}, fmt.Errorf("unknown or unexpected argument %q", args[start])
+		}
+		return opts, nil
+	}
+	if len(args) >= 1 && args[0] == "stop" {
+		opts.Command = "stop"
+		if len(args) < 2 {
+			return Options{}, fmt.Errorf("stop requires a run ID")
+		}
+		opts.RunID = engine.RunID(args[1])
+		if !opts.RunID.Valid() {
+			return Options{}, fmt.Errorf("invalid run ID")
+		}
+		if len(args) > 2 {
+			return Options{}, fmt.Errorf("stop accepts only a run ID")
+		}
+		return opts, nil
 	}
 	if len(args) >= 1 && (args[0] == "resume") {
 		opts.Command = "resume"
@@ -71,6 +131,13 @@ func ParseOptions(args []string) (Options, error) {
 			return Options{}, fmt.Errorf("invalid run ID")
 		}
 		for i := 2; i < len(args); i++ {
+			if args[i] == "--detach" {
+				if opts.Detach {
+					return Options{}, fmt.Errorf("duplicate --detach")
+				}
+				opts.Detach = true
+				continue
+			}
 			if args[i] == "--continue-partial" {
 				if opts.ContinuePartial {
 					return Options{}, fmt.Errorf("duplicate --continue-partial")
@@ -90,11 +157,44 @@ func ParseOptions(args []string) (Options, error) {
 		}
 		return opts, nil
 	}
-	if len(args) >= 1 && (args[0] == "status" || args[0] == "logs") {
+	if len(args) >= 1 && (args[0] == "status" || args[0] == "logs" || args[0] == "history" || args[0] == "recover") {
 		opts.Command = args[0]
-		if args[0] == "status" {
-			if len(args) > 2 {
+		if args[0] == "history" {
+			if len(args) != 1 {
+				return Options{}, fmt.Errorf("history accepts no arguments")
+			}
+		} else if args[0] == "status" {
+			if len(args) > 2 && args[2] != "--wait" {
 				return Options{}, fmt.Errorf("status accepts at most one run ID")
+			}
+			for i := 2; i < len(args); i++ {
+				switch args[i] {
+				case "--wait":
+					if opts.Wait {
+						return Options{}, fmt.Errorf("duplicate --wait")
+					}
+					opts.Wait = true
+				case "--timeout":
+					if i+1 >= len(args) || opts.Timeout != 0 {
+						return Options{}, fmt.Errorf("invalid --timeout")
+					}
+					d, err := time.ParseDuration(args[i+1])
+					if err != nil || d <= 0 {
+						return Options{}, fmt.Errorf("timeout must be positive")
+					}
+					opts.Timeout = d
+					i++
+				default:
+					return Options{}, fmt.Errorf("unknown or unexpected argument %q", args[i])
+				}
+			}
+		} else if args[0] == "recover" {
+			if len(args) != 2 {
+				return Options{}, fmt.Errorf("recover requires a run ID")
+			}
+			opts.RunID = engine.RunID(args[1])
+			if !opts.RunID.Valid() {
+				return Options{}, fmt.Errorf("invalid run ID")
 			}
 		} else {
 			if len(args) < 2 {
@@ -105,37 +205,66 @@ func ParseOptions(args []string) (Options, error) {
 				return Options{}, fmt.Errorf("invalid run ID")
 			}
 			for i := 2; i < len(args); i++ {
-				if args[i] != "--attempt" || i+1 >= len(args) {
-					return Options{}, fmt.Errorf("expected --attempt N")
+				if (args[i] != "--attempt" && args[i] != "--tail") || i+1 >= len(args) {
+					return Options{}, fmt.Errorf("expected --attempt N or --tail N")
 				}
 				n, err := strconv.Atoi(args[i+1])
 				if err != nil || n < 1 {
-					return Options{}, fmt.Errorf("attempt must be a positive number")
+					return Options{}, fmt.Errorf("limit must be a positive number")
 				}
-				if opts.Attempt != 0 {
-					return Options{}, fmt.Errorf("duplicate --attempt")
+				if args[i] == "--attempt" {
+					if opts.Attempt != 0 {
+						return Options{}, fmt.Errorf("duplicate --attempt")
+					}
+					opts.Attempt = n
+				} else {
+					if opts.Tail != 0 {
+						return Options{}, fmt.Errorf("duplicate --tail")
+					}
+					opts.Tail = n
 				}
-				opts.Attempt = n
 				i++
 			}
 		}
-		if len(args) == 2 {
+		if opts.Command == "status" && len(args) >= 2 {
 			opts.RunID = engine.RunID(args[1])
 			if !opts.RunID.Valid() {
 				return Options{}, fmt.Errorf("invalid run ID")
 			}
 		}
+		if opts.Command == "status" && opts.Wait && !opts.RunID.Valid() {
+			return Options{}, fmt.Errorf("status --wait requires a run ID")
+		}
+		if opts.Command == "status" && opts.Timeout != 0 && !opts.Wait {
+			return Options{}, fmt.Errorf("--timeout requires --wait")
+		}
 		return opts, nil
 	}
 	opts.Command = "run"
-	if len(args) < 3 || args[0] != "run" || args[1] != "feature" || strings.TrimSpace(args[2]) == "" {
+	if len(args) < 2 || args[0] != "run" || args[1] != "feature" {
 		return Options{}, fmt.Errorf("expected run feature <task>")
 	}
-	opts.Task = args[2]
+	start := 2
+	if len(args) > start && !strings.HasPrefix(args[start], "--") {
+		opts.Task = args[start]
+		start++
+	}
 	seen := map[string]bool{}
-	for i := 3; i < len(args); i++ {
+	for i := start; i < len(args); i++ {
 		flag := args[i]
 		switch flag {
+		case "--detach":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate --detach")
+			}
+			seen[flag] = true
+			opts.Detach = true
+		case "--isolated":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate --isolated")
+			}
+			seen[flag] = true
+			opts.Isolated = true
 		case "--planner", "--developer", "--reviewer":
 			if seen[flag] {
 				return Options{}, fmt.Errorf("duplicate %s", flag)
@@ -155,6 +284,27 @@ func ParseOptions(args []string) (Options, error) {
 				opts.Developer, opts.DeveloperSet = provider, true
 			case "--reviewer":
 				opts.Reviewer, opts.ReviewerSet = provider, true
+			}
+			i++
+		case "--planner-effort", "--developer-effort", "--reviewer-effort":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate %s", flag)
+			}
+			seen[flag] = true
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return Options{}, fmt.Errorf("missing value for %s", flag)
+			}
+			value := args[i+1]
+			if err := domain.ValidateEffort(value); err != nil {
+				return Options{}, fmt.Errorf("%s: %w", flag, err)
+			}
+			switch flag {
+			case "--planner-effort":
+				opts.PlannerEffort = &value
+			case "--developer-effort":
+				opts.DeveloperEffort = &value
+			case "--reviewer-effort":
+				opts.ReviewerEffort = &value
 			}
 			i++
 		case "--planner-model", "--developer-model", "--reviewer-model":
@@ -178,6 +328,16 @@ func ParseOptions(args []string) (Options, error) {
 				opts.ReviewerModel = &model
 			}
 			i++
+		case "--task-file":
+			if seen[flag] {
+				return Options{}, fmt.Errorf("duplicate %s", flag)
+			}
+			seen[flag] = true
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return Options{}, fmt.Errorf("missing value for %s", flag)
+			}
+			opts.TaskFile = args[i+1]
+			i++
 		case "--check":
 			if i+1 >= len(args) {
 				return Options{}, fmt.Errorf("missing value for --check")
@@ -192,7 +352,28 @@ func ParseOptions(args []string) (Options, error) {
 			return Options{}, fmt.Errorf("unknown or unexpected argument %q", flag)
 		}
 	}
+	if (strings.TrimSpace(opts.Task) == "") == (opts.TaskFile == "") {
+		return Options{}, fmt.Errorf("provide exactly one task source: positional task or --task-file PATH|-")
+	}
 	return opts, nil
+}
+
+func extractJSONFlag(args []string) (bool, []string) {
+	var out []string
+	jsonMode := false
+	valueFlag := map[string]bool{"--planner": true, "--developer": true, "--reviewer": true, "--planner-model": true, "--developer-model": true, "--reviewer-model": true, "--planner-effort": true, "--developer-effort": true, "--reviewer-effort": true, "--check": true, "--task-file": true, "--attempt": true, "--tail": true, "--timeout": true}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--json" {
+			jsonMode = true
+			continue
+		}
+		out = append(out, args[i])
+		if valueFlag[args[i]] && i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
+	}
+	return jsonMode, out
 }
 
 func parseProvider(value string) (Provider, error) {
@@ -222,6 +403,7 @@ func (o Options) ConfigOverrides() config.CLIOverrides {
 		out.Reviewer = &p
 	}
 	out.PlannerModel, out.DeveloperModel, out.ReviewerModel = o.PlannerModel, o.DeveloperModel, o.ReviewerModel
+	out.PlannerEffort, out.DeveloperEffort, out.ReviewerEffort = o.PlannerEffort, o.DeveloperEffort, o.ReviewerEffort
 	for _, c := range o.Checks {
 		out.Checks = append(out.Checks, config.Check{Name: c.Name, Argv: append([]string(nil), c.Argv...)})
 	}

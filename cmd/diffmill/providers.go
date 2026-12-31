@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 
@@ -27,10 +28,13 @@ var (
 type providerSpec struct {
 	executable string
 	new        func(string, string, process.Runner) cli.Executor
+	newEffort  func(string, string, *string, process.Runner) cli.Executor
 }
 
 var providerRegistry = map[cli.Provider]providerSpec{
-	cli.ProviderPi:       {executable: "pi", new: func(path, model string, r process.Runner) cli.Executor { return pi.NewWithModel(path, model, r) }},
+	cli.ProviderPi: {executable: "pi", new: func(path, model string, r process.Runner) cli.Executor { return pi.NewWithModel(path, model, r) }, newEffort: func(path, model string, effort *string, r process.Runner) cli.Executor {
+		return pi.NewWithModelAndEffort(path, model, effort, r)
+	}},
 	cli.ProviderClaude:   {executable: "claude", new: func(path, model string, r process.Runner) cli.Executor { return claude.NewWithModel(path, model, r) }},
 	cli.ProviderCodex:    {executable: "codex", new: func(path, model string, r process.Runner) cli.Executor { return codex.NewWithModel(path, model, r) }},
 	cli.ProviderOMP:      {executable: "omp", new: func(path, model string, r process.Runner) cli.Executor { return omp.NewWithModel(path, model, r) }},
@@ -56,40 +60,26 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 	if err != nil {
 		return config.EffectiveConfig{}, nil, fmt.Errorf("determine user config directory: %w", err)
 	}
-	project, err := loadProjectConfiguration(userDir, root)
-	if err != nil {
-		return config.EffectiveConfig{}, nil, err
-	}
+	var project *projectConfiguration
 	var resolved config.EffectiveConfig
 	if saved != nil {
+		project, err = loadProjectConfiguration(userDir, root)
+		if err != nil {
+			return config.EffectiveConfig{}, nil, err
+		}
 		if saved.ProjectConfigPresent != (project != nil) || (project != nil && project.Snapshot.Hash() != saved.ProjectConfigSHA256) {
 			return config.EffectiveConfig{}, nil, errors.New("project configuration changed since the original run")
 		}
 		resolved = config.EffectiveConfig{
-			Planner:             config.RoleSettings{Provider: config.Provider(saved.Planner), Model: saved.PlannerModel},
-			Developer:           config.RoleSettings{Provider: config.Provider(saved.Developer), Model: saved.DeveloperModel},
-			Reviewer:            config.RoleSettings{Provider: config.Provider(saved.Reviewer), Model: saved.ReviewerModel},
+			Planner:             config.RoleSettings{Provider: config.Provider(saved.Planner), Model: saved.PlannerModel, Effort: optionalEffort(saved.PlannerEffort)},
+			Developer:           config.RoleSettings{Provider: config.Provider(saved.Developer), Model: saved.DeveloperModel, Effort: optionalEffort(saved.DeveloperEffort)},
+			Reviewer:            config.RoleSettings{Provider: config.Provider(saved.Reviewer), Model: saved.ReviewerModel, Effort: optionalEffort(saved.ReviewerEffort)},
 			MaxFixes:            saved.MaxFixes,
 			StepTimeout:         saved.StepTimeout,
 			ProcessorSourceTree: saved.ProcessorSourceTree,
 		}
 	} else {
-		paths, err := config.NewPaths(userDir, root)
-		if err != nil {
-			return config.EffectiveConfig{}, nil, err
-		}
-		var global *config.GlobalConfig
-		snapshot, err := config.ReadSnapshot(paths.GlobalFile())
-		if err == nil {
-			doc, err := config.DecodeGlobal(snapshot.Bytes)
-			if err != nil {
-				return config.EffectiveConfig{}, nil, err
-			}
-			global = &doc
-		} else if !errors.Is(err, config.ErrConfigNotFound) {
-			return config.EffectiveConfig{}, nil, err
-		}
-		resolved, err = config.Resolve(config.ResolveInput{Global: global, Project: projectDocument(project), CLI: options.ConfigOverrides()})
+		resolved, project, err = loadInspectionConfiguration(userDir, root, options)
 		if err != nil {
 			return config.EffectiveConfig{}, nil, err
 		}
@@ -102,7 +92,13 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 		resolved.ProcessorSourceTree = baseline.Index
 	}
 	if project != nil {
-		if err := ensureProjectTrust(ctx, project, os.Stdin, os.Stdout, trustDetailsForResolved(resolved, project)); err != nil {
+		var trustIn *os.File = os.Stdin
+		var trustOut io.Writer = os.Stdout
+		if options.JSON {
+			trustIn = nil
+			trustOut = io.Discard
+		}
+		if err := ensureProjectTrust(ctx, project, trustIn, trustOut, trustDetailsForResolved(resolved, project)); err != nil {
 			return config.EffectiveConfig{}, nil, err
 		}
 	}
@@ -118,7 +114,9 @@ func projectDocument(p *projectConfiguration) *config.ProjectConfig {
 
 func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) cli.TrustDetails {
 	details := cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), SourceTree: e.ProcessorSourceTree, Agents: []cli.TrustAgent{
-		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model}, {Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model}, {Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model},
+		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model, Effort: e.Planner.Effort},
+		{Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model, Effort: e.Developer.Effort},
+		{Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model, Effort: e.Reviewer.Effort},
 	}, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
 	for _, step := range p.Document.Workflows.Feature.Steps {
 		if len(step.Run) > 0 {
@@ -148,7 +146,7 @@ func checkArgvsFromProject(p config.ProjectConfig) [][]string {
 }
 
 func productionRuntimeDependencies(ctx context.Context, workdir string, options cli.Options) (cli.Dependencies, func() error, error) {
-	if options.Command == "status" || options.Command == "logs" {
+	if options.Command == "status" || options.Command == "logs" || options.Command == "history" || options.Command == "recover" {
 		resources, err := openHistoryStorage(ctx, workdir)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -212,6 +210,10 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		}
 	}
 	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective, resources.layout.ProcessorSources)
+	// Publish the run identity while the workspace lock is already held, before
+	// detached readiness is acknowledged. Stage registration remains a fallback
+	// for non-detached callers.
+	deps.Ready = func(_ context.Context, id engine.RunID) error { return resources.lock.RegisterOwner(id) }
 	if options.Command == "resume" {
 		checks := projectChecks(project)
 		// CLI checks are always strict and are appended after project checks.
@@ -227,6 +229,12 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		} else {
 			cfg, cfgErr = engine.NewM4RunConfig(options.Task, string(effective.Planner.Provider), string(effective.Developer.Provider), string(effective.Reviewer.Provider), effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model, effective.MaxFixes, effective.StepTimeout, project != nil, projectHash(project), len(projectChecks(project)), len(options.Checks), checks)
 		}
+		if cfgErr == nil {
+			cfg.PlannerEffort = effortString(effective.Planner.Effort)
+			cfg.DeveloperEffort = effortString(effective.Developer.Effort)
+			cfg.ReviewerEffort = effortString(effective.Reviewer.Effort)
+			cfgErr = engine.ValidateRunConfig(cfg)
+		}
 		if cfgErr != nil {
 			_ = resources.close()
 			return cli.Dependencies{}, nil, cfgErr
@@ -234,6 +242,20 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 		deps.Checks, deps.RunConfig = checks, cfg
 	}
 	return deps, resources.close, nil
+}
+
+func effortString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func optionalEffort(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func projectHasProcessorDocument(p *projectConfiguration) bool {
@@ -289,15 +311,20 @@ func assembleProviderDependencies(options cli.Options, paths map[cli.Provider]st
 		policy.CallTimeout = effective.StepTimeout
 	}
 	runner := process.NewRunner(policy)
-	newExecutor := func(provider cli.Provider, model string) cli.Executor {
+	newExecutor := func(provider cli.Provider, model string, effort *string) cli.Executor {
 		spec := providerRegistry[provider]
+		if spec.newEffort != nil {
+			return spec.newEffort(paths[provider], model, effort, runner)
+		}
 		return spec.new(paths[provider], model, runner)
 	}
 	var plannerModel, developerModel, reviewerModel string
+	var plannerEffort, developerEffort, reviewerEffort *string
 	if effective != nil {
 		plannerModel, developerModel, reviewerModel = effective.Planner.Model, effective.Developer.Model, effective.Reviewer.Model
+		plannerEffort, developerEffort, reviewerEffort = effective.Planner.Effort, effective.Developer.Effort, effective.Reviewer.Effort
 	}
-	deps := cli.Dependencies{Planner: newExecutor(options.Planner, plannerModel), Developer: newExecutor(options.Developer, developerModel), Reviewer: newExecutor(options.Reviewer, reviewerModel), Checker: process.NewChecker(runner), Workspace: git.Workspace{}, Persistence: persistence}
+	deps := cli.Dependencies{Planner: newExecutor(options.Planner, plannerModel, plannerEffort), Developer: newExecutor(options.Developer, developerModel, developerEffort), Reviewer: newExecutor(options.Reviewer, reviewerModel, reviewerEffort), Checker: process.NewChecker(runner), Workspace: git.Workspace{}, Persistence: persistence}
 	if effective != nil && (effective.ProcessorSourceTree != "" || hasProcessor(effective.Checks)) {
 		deps.Processor = process.NewProcessor(runner)
 		deps.ProcessorSource = git.NewProcessorSource(processorRuntimeRoot)
