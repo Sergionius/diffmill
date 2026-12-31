@@ -1,26 +1,65 @@
 # Diffmill
 
-A local-first software factory for coding agents.
+Run coding agents against a Git repository and get a checked, independently reviewed diff. Diffmill runs locally, uses the provider CLIs you already have, and leaves changes in your working tree by default.
 
-## Current state: M6 — agent-first CLI
+```text
+Planner → Developer → Checks → Reviewer → Accepted
+              ↑          │         │
+              └── Fix ←──┴─────────┘
+```
 
-Diffmill runs a sequential, persistent `feature` workflow with independent planner, developer, and reviewer roles. M5 adds explicit, per-check evidence-based acceptance: a `processor` can turn a check's complete output into a strict structured report, which Diffmill compares with a validation baseline captured before Developer runs. The five supported provider CLIs are Pi (`pi`), Claude Code (`claude`), Codex CLI (`codex`), Oh My Pi (`omp`), and OpenCode (`opencode`). There are no built-in model identifiers and no automatic provider or model fallback.
+Each role starts a fresh session. The engine verifies that checks and approval refer to the same snapshot. A failed check or review can trigger a bounded fix loop. Approval without checks is `unverified`, not `accepted`. [Evidence mode](#evidence-based-acceptance) can distinguish known baseline issues from regressions.
 
-M1–M4 guarantees remain in force: each stage is a fresh invocation; the Engine owns workflow policy, immutable attempt snapshots, freshness checks, review validation, trusted configuration, and bounded fixes; partial changes are preserved; run history is private and local; and `status`, `logs`, and safe `resume` never reset, stash, clean, or roll back user files. A non-empty diff with passing checks and approval is `accepted`; approval without checks is `unverified` (exit 3). Evidence mode can additionally produce `accepted_with_baseline` (exit 0) when only confirmed baseline issues remain. Timeouts, protocol failures, invalid review, failed checks after the fix budget, and other technical failures are not accepted.
+**Platforms:** macOS and Linux, arm64 and amd64. **Adapters:** Pi, Claude Code, Codex CLI, Oh My Pi and OpenCode. Choose a provider and model for each role; there is no silent fallback. The provider may send code to an external service and charge for usage. Read [Security and privacy](SECURITY.md) before running against private code.
+
+## Install
+
+From a checkout with Go 1.26+ and Git:
+
+```sh
+go install ./cmd/diffmill
+diffmill --version
+```
+
+Ensure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when unset) is on your `PATH`. Alternatively, run `make build` and use `./bin/diffmill`. For a published version, see [GitHub Releases](https://github.com/Sergionius/diffmill/releases). Verify the archive against `checksums.txt`, extract it and put the `diffmill` executable on your `PATH`. No Go toolchain is needed for prebuilt binaries.
 
 ## Quick start
 
-From any directory inside a Git repository:
+1. Install and authenticate your chosen provider CLIs. Run `diffmill doctor` to check executable discovery. Start in a clean Git repository with at least one commit.
+2. Run `diffmill init --detect`. Set all three models in [global configuration](#global-configuration) or copy the `agents` block into `diffmill.yaml`. Review the detected checks or add your own. Run `diffmill config validate`.
+3. Choose how to store the new file. **An untracked `diffmill.yaml` blocks trust.** Commit it for the team, or keep it local by running the following from the repository root:
 
-```sh
-diffmill init --detect
-# Set personal agents in global config.yaml or add agents in diffmill.yaml.
-# Review checks and ensure your working copy is clean.
-diffmill config validate
-diffmill trust
-diffmill preflight --json
-diffmill run feature "Validate email addresses"
+   ```sh
+   printf '\n/diffmill.yaml\n' >> "$(git rev-parse --git-path info/exclude)"
+   ```
+
+4. Confirm `git status --short` is empty. Review the trust prompt yourself, then run a small task:
+
+   ```sh
+   diffmill trust
+   diffmill preflight --json
+   diffmill run feature "Validate email addresses"
+   ```
+
+Example terminal output (abbreviated):
+
+```text
+14:18:42  ▶ Planner · example/model
+14:18:42  ✓ Planner · completed · 0.5s
+14:18:42  ▶ Developer · example/model
+14:18:42  │ Editing validate.go
+14:18:43  ✓ Developer · completed · 0.8s
+14:18:44  ✓ Check 1/1 · passed · 0.2s
+14:18:45  ✓ Reviewer · approved · 0.7s
+state: accepted
+verdict: approve
+changed: validate.go
+duration: 0m 3s
 ```
+
+Inspect `git diff` and `git status` before committing. Use `diffmill status` to find previous runs and `diffmill logs RUN_ID --follow` to watch a background run.
+
+### Isolated worktrees
 
 For a dirty source tree, opt in to a retained worktree created from committed
 `HEAD`:
@@ -171,17 +210,17 @@ To remove one trust record, determine the canonical repository root and SHA-256 
 
 ## Run history and recovery
 
-Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Safe `status` and `logs` remain available for historical M3 runs. New M4 runs save effective providers, models, budget, call timeout, project-file presence and hash, check fingerprint and counts, and the M4 configuration version; they do not save YAML contents, secrets, environment values, or open check argv.
+Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Runs record the effective providers, models, fix budget, timeout, configuration version, project file hash and check fingerprints. Treat task text, diffs and diagnostic artifacts as private.
 
-To resume a non-terminal M4 run, repeat only the original additional CLI checks, in their original order:
+To resume an unfinished run, repeat only the original additional CLI checks, in their original order:
 
 ```sh
 diffmill resume <run-id> --check 'go test ./...'
 ```
 
-Project checks are restored from the unchanged, trusted project file. The saved models, providers, timeout, and budget are used even if global settings changed later. A changed, removed, or newly appearing project file refuses recovery, regardless of new trust. A changed, reordered, or additional CLI check list is refused. `--continue-partial` remains an explicit acknowledgement for an unfinished writing stage and does not bypass M3 safety checks.
+Project checks are restored from the unchanged, trusted project file. The saved models, providers, timeout, and budget are used even if global settings changed later. A changed, removed, or newly appearing project file refuses recovery, regardless of new trust. A changed, reordered, or additional CLI check list is refused. `--continue-partial` remains an explicit acknowledgement for an unfinished writing stage and does not bypass recovery checks.
 
-Runs created before M4 remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
+Legacy runs without saved model settings remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
 
 ## Live progress
 
@@ -235,7 +274,7 @@ diffmill logs <run-id> [--attempt N]
 diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 
-Run `diffmill --help` for the same supported syntax. Setup inspection is read-only and never creates `.diffmill/`, runs project commands, or prompts: `diffmill config show`, `diffmill config validate`, and `diffmill preflight` support `--json` (schema version 1). `diffmill schema` prints the standalone project JSON Schema. `diffmill init --detect` writes one conservative `make check` or `go test ./...` step when a reliable match exists; it never executes the suggestion. Use `diffmill trust` explicitly from an interactive terminal to approve the exact project, configuration, and processor source tree; JSON and noninteractive callers cannot approve trust. `doctor` reports executable availability only. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
+Run `diffmill --help` for the same supported syntax. Setup inspection is read-only and never creates `.diffmill/`, runs project commands, or prompts: `diffmill config show`, `diffmill config validate`, and `diffmill preflight` support `--json` (schema version 1). `diffmill schema` prints the standalone project JSON Schema. `diffmill init --detect` writes one conservative `make check` or `go test ./...` step when a reliable match exists; it never executes the suggestion. Use `diffmill trust` explicitly from an interactive terminal to approve the exact project, configuration, and processor source tree; JSON and noninteractive callers cannot approve trust. `doctor` reports the version and executable availability, not provider authentication. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
 
 ## Evidence-based acceptance
 
@@ -321,7 +360,11 @@ The Engine does not read YAML, user files, environment variables, or provider se
 
 Worktrees isolate edits, not permissions. Agents and checks still run with your user permissions. Diffmill does not merge, roll back files or manage credentials. Commit and push are opt-in.
 
-The root `docs/` tree is local planning documentation. Builds and tests do not depend on it.
+## Project information
+
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+
+Release archives include license notices for the Go runtime and linked third-party modules.
 
 ## Build and check
 

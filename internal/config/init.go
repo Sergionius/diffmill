@@ -41,6 +41,9 @@ workflows:
 
     max_fixes: 2
     step_timeout: 15m
+    # auto_save_plan: false  # Requires a Git-ignored /docs/plans/ directory.
+    # auto_commit: false     # Commit only after strict acceptance.
+    # auto_push: false       # Requires auto_commit and a configured upstream.
 `
 
 // CreateProjectConfig creates only the project YAML and never replaces an
@@ -145,10 +148,8 @@ func DetectChecks(root string) []string {
 	return nil
 }
 
+const InitNextAction = "Configure all three models, review the checks and run diffmill config validate. Commit diffmill.yaml or ignore /diffmill.yaml locally in .git/info/exclude, then run diffmill trust from a clean working tree."
+
 const InitInstructions = `Created %s.
 
-Configure the models in diffmill.yaml and add only the project checks you want to run.
-This YAML is an ordinary project file; review it like any other source file.
-Before running Diffmill, prepare the working copy as required by the existing M3 policy.
-The first use will ask you to confirm trust for this exact configuration version.
-`
+` + InitNextAction + "\n"

@@ -1,5 +1,7 @@
 /docs/
 /bin/
+/dist/
+/.release/
 /.diffmill/
 /diffmill
 /coverage.out

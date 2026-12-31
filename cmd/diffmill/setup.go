@@ -55,20 +55,18 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 		if err != nil {
 			return setupFailure("configuration_failed", "review the existing project file or choose another repository")
 		}
-		if o.Detect {
-			if o.JSON {
-				return cli.SetupResult{OK: true, Data: initSummary{Created: true, Suggestions: suggestions}}
-			}
-			text := fmt.Sprintf("Created %s.\n", path)
-			if len(suggestions) > 0 {
-				text += fmt.Sprintf("Added check: %s\n", strings.Join(suggestions, " "))
-			}
-			return cli.SetupResult{OK: true, Data: cli.SetupText{Text: text}}
-		}
 		if o.JSON {
-			return cli.SetupResult{OK: true}
+			result := cli.SetupResult{OK: true, NextAction: config.InitNextAction}
+			if o.Detect {
+				result.Data = initSummary{Created: true, Suggestions: suggestions}
+			}
+			return result
 		}
-		return cli.SetupResult{OK: true, Data: cli.SetupText{Text: fmt.Sprintf(config.InitInstructions, path)}}
+		text := fmt.Sprintf(config.InitInstructions, path)
+		if len(suggestions) > 0 {
+			text = fmt.Sprintf("Added check: %s\n", strings.Join(suggestions, " ")) + text
+		}
+		return cli.SetupResult{OK: true, Data: cli.SetupText{Text: text}}
 	}
 	userDir, err := os.UserConfigDir()
 	if err != nil {
@@ -90,7 +88,7 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 	}
 	base, err := (git.Workspace{}).ReadOnlyBaseline(ctx, root)
 	if err != nil {
-		return setupFailure("repository_not_ready", "review local changes and prepare a clean working tree or use --isolated")
+		return setupFailure("repository_not_ready", "check git status; commit diffmill.yaml or ignore an untracked /diffmill.yaml in .git/info/exclude; a clean working tree and an initial commit are required")
 	}
 	if projectHasProcessor(project.Document) {
 		effective.ProcessorSourceTree = base.Index

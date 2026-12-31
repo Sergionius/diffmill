@@ -7,12 +7,25 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/Sergionius/diffmill/internal/cli"
 )
 
-var version = "dev"
+// GoReleaser sets version via -X. Tagged go install builds carry the module version.
+var version string
+
+func init() {
+	if version != "" {
+		return
+	}
+	version = "dev"
+	if info, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(info.Main.Version, "v") && !strings.Contains(info.Main.Version, "+dirty") {
+		version = strings.TrimPrefix(info.Main.Version, "v")
+	}
+}
 
 const help = cli.Help
 

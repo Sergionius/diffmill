@@ -1,7 +1,12 @@
-.PHONY: build check check-docs test clean
+.PHONY: build check check-docs test clean snapshot
 
 build:
-	go build -o bin/diffmill ./cmd/diffmill
+	go build -trimpath -o bin/diffmill ./cmd/diffmill
+
+snapshot: check-docs
+	goreleaser check
+	goreleaser release --snapshot --clean
+	bash scripts/release-check.sh
 
 check: check-docs
 	@test -z "$$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)

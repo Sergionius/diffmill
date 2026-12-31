@@ -1,0 +1,36 @@
+version: 2
+project_name: diffmill
+before:
+  hooks:
+    - bash scripts/notices.sh
+builds:
+  - id: diffmill
+    main: ./cmd/diffmill
+    binary: diffmill
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+archives:
+  - formats: [tar.gz]
+    name_template: 'diffmill_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - SECURITY.md
+      - skills/diffmill/SKILL.md
+      - src: .release/THIRD_PARTY_NOTICES.txt
+        strip_parent: true
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+snapshot:
+  version_template: '0.0.0-dev-{{ .ShortCommit }}'
+release:
+  draft: true
+  github:
+    owner: Sergionius
+    name: diffmill

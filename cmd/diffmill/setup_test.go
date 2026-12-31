@@ -23,7 +23,7 @@ func TestProductionInitDetectWritesValidatedCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := runInDirectory(t, dir, "init", "--detect")
-	if code != 0 || errOut != "" {
+	if code != 0 || errOut != "" || !strings.Contains(out, ".git/info/exclude") || !strings.Contains(out, "diffmill trust") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "diffmill.yaml"))
@@ -39,6 +39,30 @@ func TestProductionInitDetectWritesValidatedCheck(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".diffmill")); !os.IsNotExist(err) {
 		t.Fatalf("init created runtime storage: %v", err)
+	}
+}
+
+func TestInitLocalConfigDoesNotBypassTrust(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir := newProductionRepository(t)
+	code, out, _ := runInDirectory(t, dir, "init", "--detect", "--json")
+	if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, ".git/info/exclude") {
+		t.Fatal(code, out)
+	}
+	code, out, _ = runInDirectory(t, dir, "preflight", "--json")
+	if code != 1 || !strings.Contains(out, "repository_not_ready") || !strings.Contains(out, ".git/info/exclude") {
+		t.Fatal(code, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("/diffmill.yaml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin, _ := newProviderDoubles(t, "accept")
+	withPath(t, bin)
+	code, out, _ = runInDirectory(t, dir, "preflight", "--json")
+	if code != 1 || !strings.Contains(out, "trust_required") {
+		t.Fatal(code, out)
 	}
 }
 
