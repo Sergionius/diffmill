@@ -43,7 +43,7 @@ func (p *persistenceState) beginNumbered(ctx context.Context, kind StageKind, at
 	p.state.lastInvocation = invocation
 	p.state.pendingInvocation = true
 	if emit := ProgressSink(ctx); emit != nil {
-		emit(Progress{Stage: kind, Status: InvocationStarted, Attempt: int(attempt), CheckNumber: number})
+		emit(Progress{Stage: kind, Status: InvocationStarted, Attempt: int(attempt), CheckNumber: number, TaskIndex: p.state.taskIndex, TaskCount: len(p.state.tasks), FixNumber: int(fix)})
 	}
 	return invocation, nil
 }
@@ -62,7 +62,7 @@ func (p *persistenceState) persistResult(ctx context.Context, invocation Invocat
 		return err
 	}
 	p.state.pendingInvocation = false
-	p.state.reportCompletion(ctx, result.Status)
+	p.state.reportCompletion(ctx, result)
 	return nil
 }
 
@@ -79,7 +79,7 @@ func (s *runState) checkpoint(next NextAction, outcome WorkflowOutcome) Checkpoi
 		Baseline: s.baseline, Plan: s.plan,
 		PlannedOutput:    append([]PlannedOutput(nil), s.outputs...),
 		PreviousSnapshot: s.previous, CurrentSnapshot: s.expected, ArtifactVersion: s.artifactVersion,
-		Attempt: LogicalAttempt(s.fixes + 1), FixesUsed: FixNumber(s.fixes),
+		Attempt: LogicalAttempt(s.attempt()), FixesUsed: FixNumber(s.fixes), Tasks: s.tasks, TaskIndex: s.taskIndex,
 		ConfirmedChecks: append([]PersistedCheckResult(nil), s.confirmedChecks...),
 		BaselineChecks:  append([]PersistedCheckResult(nil), s.baselineChecks...),
 		BaselineContract: func() int {

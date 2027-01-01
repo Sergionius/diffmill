@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/Sergionius/diffmill/internal/domain"
@@ -69,7 +70,7 @@ func parseReview(raw string) (domain.Review, error) {
 // same value. Conflicting duplicate verdicts therefore cannot survive in
 // any order — the decision is made from the collected key counts before
 // any field value is decoded.
-func validateObjectFields(data []byte, first, second string) error {
+func validateObjectFields(data []byte, fields ...string) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	tok, err := decoder.Token()
 	if err != nil {
@@ -88,7 +89,7 @@ func validateObjectFields(data []byte, first, second string) error {
 		if !ok {
 			return fmt.Errorf("expected a field name")
 		}
-		if key != first && key != second {
+		if !slices.Contains(fields, key) {
 			return fmt.Errorf("unknown field %q", key)
 		}
 		seen[key]++
@@ -99,7 +100,7 @@ func validateObjectFields(data []byte, first, second string) error {
 	if _, err := decoder.Token(); err != nil { // closing '}'
 		return err
 	}
-	for _, field := range []string{first, second} {
+	for _, field := range fields {
 		if seen[field] > 1 {
 			return fmt.Errorf("duplicate field %q", field)
 		}

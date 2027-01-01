@@ -18,7 +18,7 @@ func Resume(ctx context.Context, req RunRequest, deps Dependencies) Result {
 
 // A confirmed check prefix belongs to one snapshot and one logical attempt.
 func (s *runState) validCheckpoint(c Checkpoint) bool {
-	if c.ContractVersion != ContractVersion || c.Baseline != s.baseline || c.Outcome != OutcomeConfirmed || c.FixesUsed < 0 || int(c.FixesUsed) > s.req.Policy.Budget() || c.Attempt != LogicalAttempt(c.FixesUsed)+1 || c.ArtifactVersion < 0 || strings.TrimSpace(c.Plan) == "" {
+	if c.ContractVersion != ContractVersion || c.Baseline != s.baseline || c.Outcome != OutcomeConfirmed || c.FixesUsed < 0 || int(c.FixesUsed) > s.req.Policy.Budget() || !validTaskCursor(c) || c.ArtifactVersion < 0 || strings.TrimSpace(c.Plan) == "" {
 		return false
 	}
 	if s.hasEvidenceChecks() {
@@ -71,6 +71,9 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 		return c.Attempt == 1 && n == 0 && c.CurrentSnapshot.ID == ""
 	}
 	if c.NextAction == ActionImplement {
+		if c.TaskIndex > 0 {
+			return c.TaskIndex < len(c.Tasks) && c.Verdict == domain.Approve && c.FixesUsed == 0 && n == 0 && c.CurrentSnapshot.ID != "" && c.CurrentSnapshot.ID != s.baseline.Index
+		}
 		return c.Attempt == 1 && n == 0 && c.CurrentSnapshot.ID == ""
 	}
 	if c.CurrentSnapshot.ID == "" || c.CurrentSnapshot.ID == s.baseline.Index {
@@ -82,10 +85,13 @@ func (s *runState) validCheckpoint(c Checkpoint) bool {
 	case ActionReview:
 		return n == len(s.deps.Checks)
 	case ActionFinalAccept:
-		return n == len(s.deps.Checks) && c.Verdict == domain.Approve
+		return c.TaskIndex == len(c.Tasks) && n == len(s.deps.Checks) && c.Verdict == domain.Approve
 	case ActionFix:
 		if c.FixContext == nil {
 			return false
+		}
+		if len(c.FixContext.MissingOutputs) > 0 {
+			return n == 0 && c.Verdict == "" && c.FixContext.Check == nil && len(c.FixContext.Findings) == 0
 		}
 		if failed := c.FixContext.Check; failed != nil {
 			if failed.CheckIndex != n || n >= len(s.deps.Checks) {
@@ -112,7 +118,7 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 		return c == nil
 	}
 	last := history[len(history)-1]
-	if !last.InvocationID.Valid() || last.Attempt < 1 || last.Fix < 0 || last.Attempt != LogicalAttempt(last.Fix)+1 || int(last.Fix) > s.req.Policy.Budget() {
+	if !last.InvocationID.Valid() || last.Attempt < 1 || last.Fix < 0 || ((c == nil || len(c.Tasks) == 0) && last.Attempt != LogicalAttempt(last.Fix)+1) || int(last.Fix) > s.req.Policy.Budget() {
 		return false
 	}
 	if c == nil {
@@ -122,6 +128,9 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 			}
 		}
 		return true
+	}
+	if len(c.Tasks) > 0 && !validTaskHistory(*c, history) {
+		return false
 	}
 	// A JSON prefix alone is not evidence that the checks actually ran.
 	var confirmed, previous StageKind
@@ -154,6 +163,11 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 	expectedStage := StageCheck
 	switch c.NextAction {
 	case ActionImplement:
+		if c.TaskIndex > 0 {
+			expectedStage = StageReview
+			wantChecks = len(s.deps.Checks)
+			break
+		}
 		expectedStage = StagePlan
 		if wantBaselines > 0 {
 			expectedStage = StageBaseline
@@ -166,12 +180,21 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 	case ActionCheck:
 		if wantChecks == 0 {
 			expectedStage = StageImplement
-			if c.Attempt > 1 {
+			if c.FixesUsed > 0 {
 				expectedStage = StageFix
 			}
 		}
+	case ActionReview:
+		if c.TaskIndex > 0 && c.TaskIndex == len(c.Tasks) && c.Verdict == domain.Approve {
+			expectedStage = StageReview
+		}
 	case ActionFix:
-		if c.FixContext.Check != nil {
+		if len(c.FixContext.MissingOutputs) > 0 {
+			expectedStage = StageImplement
+			if c.FixesUsed > 0 {
+				expectedStage = StageFix
+			}
+		} else if c.FixContext.Check != nil {
 			wantChecks++
 		} else {
 			expectedStage = StageReview
@@ -192,7 +215,10 @@ func (s *runState) validHistory(history []StageHistoryEntry) bool {
 		return false
 	}
 	if last.Kind == StageFix {
-		return c.NextAction == ActionFix && last.Attempt == c.Attempt+1
+		return c.NextAction == ActionFix && last.Attempt == c.Attempt+1 && last.Fix == c.FixesUsed+1
+	}
+	if last.Kind == StageImplement && c.TaskIndex > 0 {
+		return c.NextAction == ActionImplement && last.Attempt == c.Attempt+1 && last.Fix == 0
 	}
 	return last.Attempt == c.Attempt && NextAction(last.Kind) == c.NextAction
 }
@@ -203,7 +229,7 @@ func (s *runState) restoredFix() *FixContext {
 	if f := reason.Check; f != nil {
 		return &FixContext{Check: &CheckFailure{Argv: append([]string(nil), s.deps.Checks[f.CheckIndex].Argv...), ExitCode: f.ExitCode, Diagnostics: f.Diagnostics, ComparisonKind: f.ComparisonKind, ExistingIssues: f.ExistingIssues, NewIssues: f.NewIssues, ResolvedIssues: f.ResolvedIssues, MissingItems: f.MissingItems, NewIssueIDs: append([]string(nil), f.NewIssueIDs...), MissingItemIDs: append([]string(nil), f.MissingItemIDs...)}}
 	}
-	return &FixContext{Findings: append([]string(nil), reason.Findings...)}
+	return &FixContext{MissingOutputs: append([]string(nil), reason.MissingOutputs...), Findings: append([]string(nil), reason.Findings...)}
 }
 
 func (s *runState) verifyRecovery(ctx context.Context) error {
@@ -218,7 +244,7 @@ func (s *runState) verifyRecovery(ctx context.Context) error {
 		if plans, ok := s.deps.Persistence.(interface {
 			VerifyPlan(context.Context, RunID, PlanArtifact) error
 		}); ok {
-			if err := plans.VerifyPlan(ctx, s.runID, PlanArtifact{Plan: c.Plan, Outputs: c.PlannedOutput}); err != nil {
+			if err := plans.VerifyPlan(ctx, s.runID, PlanArtifact{Plan: c.Plan, Outputs: c.PlannedOutput, Tasks: c.Tasks}); err != nil {
 				return invalid
 			}
 		}

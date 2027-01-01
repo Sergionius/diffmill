@@ -36,15 +36,17 @@ type PlannedOutput struct {
 type PlanResult struct {
 	Plan    string
 	Outputs []PlannedOutput
+	Tasks   []PlanTask
 }
 
 func DecodePlanResult(raw string) (PlanResult, error) {
-	if !utf8.ValidString(raw) || validateObjectFields([]byte(raw), "plan", "outputs") != nil {
+	if !utf8.ValidString(raw) || validateObjectFields([]byte(raw), "plan", "outputs", "tasks") != nil {
 		return PlanResult{}, errors.New("invalid plan result")
 	}
 	var value struct {
 		Plan    string            `json:"plan"`
 		Outputs []json.RawMessage `json:"outputs"`
+		Tasks   json.RawMessage   `json:"tasks"`
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(raw))
 	decoder.DisallowUnknownFields()
@@ -67,6 +69,22 @@ func DecodePlanResult(raw string) (PlanResult, error) {
 		}
 		result.Outputs = append(result.Outputs, output)
 	}
+	if value.Tasks != nil {
+		var tasks []json.RawMessage
+		if json.Unmarshal(value.Tasks, &tasks) != nil || len(tasks) < 2 {
+			return PlanResult{}, errors.New("invalid plan tasks")
+		}
+		for _, raw := range tasks {
+			var task PlanTask
+			if validateObjectFields(raw, "goal", "acceptance", "outputs") != nil || json.Unmarshal(raw, &task) != nil {
+				return PlanResult{}, errors.New("invalid plan task")
+			}
+			result.Tasks = append(result.Tasks, task)
+		}
+	}
+	if !validTasks(result.Tasks, result.Outputs) {
+		return PlanResult{}, errors.New("invalid plan tasks")
+	}
 	return result, nil
 }
 
@@ -78,10 +96,7 @@ type DeveloperRequest struct {
 	// ContinuePartial tells the existing Implement or Fix provider process
 	// that this is an explicit continuation of an interrupted invocation.
 	ContinuePartial bool
-	// FixContext is the single reason channel for a fix attempt: either the
-	// bounded failure of a check command or the current review findings —
-	// never both at once. There is no separate textual reason field that
-	// could drift away from it.
+	// FixContext is the single reason channel for a fix attempt.
 	FixContext *FixContext
 }
 
@@ -102,11 +117,12 @@ type CheckFailure struct {
 	MissingItemIDs []string
 }
 
-// FixContext is the single unambiguous reason handed to the executor for a
-// fix attempt: a bounded failed-check context or current review findings.
+// FixContext carries exactly one reason: incomplete implementation,
+// failed check or current review findings.
 type FixContext struct {
-	Check    *CheckFailure
-	Findings []string
+	MissingOutputs []string
+	Check          *CheckFailure
+	Findings       []string
 }
 
 // DeveloperResult carries the executor's brief summary of what it reports
@@ -185,9 +201,8 @@ type Snapshot struct {
 }
 
 // AttemptNumbers keeps the durable logical attempt separate from the fix
-// budget number exposed to DeveloperRequest.Attempt. Implement is logical
-// attempt 1 and fix n is logical attempt n+1, while the existing request
-// field remains the fix number for compatibility.
+// budget number exposed to DeveloperRequest.Attempt. Logical attempts
+// increase across tasks; fix numbers reset at each task boundary.
 type AttemptNumbers struct {
 	Logical LogicalAttempt `json:"logical_attempt"`
 	Fix     FixNumber      `json:"fix_number"`

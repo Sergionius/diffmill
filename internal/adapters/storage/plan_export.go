@@ -52,7 +52,15 @@ func (s *SQLiteStore) exportPlan(ctx context.Context, id engine.RunID, plan engi
 	}
 	defer plans.Close()
 	var text strings.Builder
-	fmt.Fprintf(&text, "# Diffmill plan · %s\n\n%s\n\n## Planned outputs\n\n", id, strings.TrimSpace(plan.Plan))
+	fmt.Fprintf(&text, "# Diffmill plan · %s\n\n%s\n\n", id, strings.TrimSpace(plan.Plan))
+	for i, task := range plan.Tasks {
+		fmt.Fprintf(&text, "## Task %d: %s\n\n", i+1, task.Goal)
+		for _, criterion := range task.Acceptance {
+			fmt.Fprintf(&text, "- %s\n", criterion)
+		}
+		fmt.Fprintf(&text, "\nRequired: `%s`\n\n", strings.Join(task.Outputs, "`, `"))
+	}
+	text.WriteString("## Planned outputs\n\n")
 	for _, out := range plan.Outputs {
 		fmt.Fprintf(&text, "- `%s` (%s)\n", out.Path, out.Kind)
 	}

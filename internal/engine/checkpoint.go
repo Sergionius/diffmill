@@ -290,8 +290,9 @@ type PersistedCheckResult struct {
 }
 
 type PersistedFixContext struct {
-	Check    *PersistedCheckFailure `json:"check,omitempty"`
-	Findings []string               `json:"findings,omitempty"`
+	MissingOutputs []string               `json:"missing_outputs,omitempty"`
+	Check          *PersistedCheckFailure `json:"check,omitempty"`
+	Findings       []string               `json:"findings,omitempty"`
 }
 type PersistedCheckFailure struct {
 	CheckIndex     int      `json:"check_index"`
@@ -310,6 +311,8 @@ type Checkpoint struct {
 	Baseline         Baseline               `json:"baseline"`
 	Plan             string                 `json:"plan,omitempty"`
 	PlannedOutput    []PlannedOutput        `json:"planned_output,omitempty"`
+	Tasks            []PlanTask             `json:"tasks,omitempty"`
+	TaskIndex        int                    `json:"task_index,omitempty"`
 	PreviousSnapshot Snapshot               `json:"previous_snapshot"`
 	CurrentSnapshot  Snapshot               `json:"current_snapshot"`
 	Attempt          LogicalAttempt         `json:"attempt"`
@@ -378,6 +381,7 @@ type EvidenceRecord struct {
 type PlanArtifact struct {
 	Plan    string          `json:"plan"`
 	Outputs []PlannedOutput `json:"outputs"`
+	Tasks   []PlanTask      `json:"tasks,omitempty"`
 }
 
 // AttemptArtifact is an immutable recovery record for one logical writing

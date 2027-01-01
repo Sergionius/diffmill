@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2027-01-01
+
+- Large plans can now run as 2–32 ordered tasks. Each task gets its own developer, checks, review and fix budget. A separate integration review is required before publication. Single-task plans keep their existing workflow.
+- Missing required tracked changes go back to the developer before checks and review. Progress shows the task number and missing output count.
+- Resume at confirmed task boundaries without repeating approved work. `status --json` exposes `tasks_approved` and `task_count` for staged plans.
+- A staged run can use more agent calls than a single plan: `max_fixes` applies separately to each task and to integration.
+
 ## 0.3.0 — 2027-01-01
 
 - **Breaking:** Diffmill applies `diffmill.yaml` without confirmation, including in detached and isolated runs. Review repositories before running them. Checks, processors and agents run with your permissions; a worktree is not a sandbox.

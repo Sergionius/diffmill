@@ -17,29 +17,31 @@ import (
 // baseline, the plan and the growing run history. It is a plain value
 // grouping for the sequential workflow, not a workflow framework.
 type runState struct {
-	req                 RunRequest
-	deps                Dependencies
-	baseline            Baseline
-	plan                string
-	outputs             []PlannedOutput
-	fixes               int
-	previous, expected  Snapshot
-	lastInvocation      InvocationID
-	artifactVersion     int
-	paths               []string
-	history             []StageRecord
-	runID               RunID
-	implementInvocation InvocationID
-	fixInvocation       InvocationID
-	loadedCheckpoint    *Checkpoint
-	partial             *StageHistoryEntry
-	partialVersion      int
-	resumed             bool
-	confirmedChecks     []PersistedCheckResult
-	baselineChecks      []PersistedCheckResult
-	baselineReports     map[int]domain.EvidenceReport
-	currentComparisons  map[int]*domain.EvidenceComparison
-	pendingInvocation   bool
+	req                    RunRequest
+	deps                   Dependencies
+	baseline               Baseline
+	plan                   string
+	outputs                []PlannedOutput
+	fixes                  int
+	tasks                  []PlanTask
+	taskIndex, attemptBase int
+	previous, expected     Snapshot
+	lastInvocation         InvocationID
+	artifactVersion        int
+	paths                  []string
+	history                []StageRecord
+	runID                  RunID
+	implementInvocation    InvocationID
+	fixInvocation          InvocationID
+	loadedCheckpoint       *Checkpoint
+	partial                *StageHistoryEntry
+	partialVersion         int
+	resumed                bool
+	confirmedChecks        []PersistedCheckResult
+	baselineChecks         []PersistedCheckResult
+	baselineReports        map[int]domain.EvidenceReport
+	currentComparisons     map[int]*domain.EvidenceComparison
+	pendingInvocation      bool
 }
 
 func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result) {
@@ -53,10 +55,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		result.History = state.history
 		result.ChangedPaths = state.paths
 	}()
-	// The sequential algorithm and its transitions stay explicit: prepare,
-	// plan and implement run once, then every attempt captures one expected
-	// snapshot, executes the ordered checks and asks the reviewer, with each
-	// fix restarting from the snapshot capture.
+	// Plan once. Each writer starts a new attempt against the original baseline.
 	if fail, done := state.prepare(ctx); done {
 		return fail
 	}
@@ -97,10 +96,20 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		if done {
 			return fail
 		}
+		reason := state.restoredFix()
+		if len(reason.MissingOutputs) > 0 {
+			reason = state.incomplete(comparison.ChangedPaths)
+			if reason == nil {
+				return Result{State: domain.Failed, Reason: "invalid resume history"}
+			}
+			if !state.req.Policy.CanFix(state.fixes) {
+				return Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "required tracked changes missing"}
+			}
+		}
 		if !state.req.Policy.CanFix(state.fixes) {
 			return Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix limit reached"}
 		}
-		if result, done := state.fixAttempt(ctx, comparison, state.expected, state.restoredFix()); done {
+		if result, done := state.fixAttempt(ctx, comparison, state.expected, reason); done {
 			return result
 		}
 	}
@@ -120,6 +129,15 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			return fail
 		}
 		expected := state.expected
+		if reason := state.incomplete(comparison.ChangedPaths); reason != nil {
+			if !state.req.Policy.CanFix(state.fixes) {
+				return Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "required tracked changes missing"}
+			}
+			if result, done := state.fixAttempt(ctx, comparison, expected, reason); done {
+				return result
+			}
+			continue
+		}
 		var passed []CheckResult
 		var failure *CheckResult
 		resumeReview := state.loadedCheckpoint != nil && state.loadedCheckpoint.NextAction == ActionReview
@@ -149,9 +167,9 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		reviewChecks := passed
 		if len(state.deps.Checks) == 0 {
 			reviewChecks = []CheckResult{{Skipped: true}}
-			state.history = append(state.history, StageRecord{Stage: "check", Attempt: state.fixes + 1, Check: &reviewChecks[0], Snapshot: expected.ID})
+			state.history = append(state.history, StageRecord{Stage: "check", Attempt: state.attempt(), Check: &reviewChecks[0], Snapshot: expected.ID})
 			if p := state.persistent(); p != nil && !resumeReview {
-				invocation, err := p.begin(ctx, StageCheck, LogicalAttempt(state.fixes+1), FixNumber(state.fixes))
+				invocation, err := p.begin(ctx, StageCheck, LogicalAttempt(state.attempt()), FixNumber(state.fixes))
 				if err != nil {
 					return persistenceFailure(ctx, err)
 				}
@@ -163,6 +181,20 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 		review, fail, done := state.reviewStage(ctx, expected, comparison.Diff, reviewChecks)
 		if done {
 			return fail
+		}
+		if review.Verdict == domain.Approve && state.scoped() {
+			state.advanceTask()
+			if state.scoped() {
+				if fail, done := state.implementStage(ctx); done {
+					return fail
+				}
+				continue
+			}
+			// The last task just ran every configured check on this exact tree.
+			review, fail, done = state.reviewStage(ctx, expected, comparison.Diff, reviewChecks)
+			if done {
+				return fail
+			}
 		}
 		if review.Verdict == domain.Approve {
 			return state.finalizeResult(ctx, expected, comparison, reviewChecks, review)
@@ -249,6 +281,11 @@ func (s *runState) prepare(ctx context.Context) (Result, bool) {
 			}
 			s.plan, s.outputs = checkpoint.Plan, append([]PlannedOutput(nil), checkpoint.PlannedOutput...)
 			s.fixes, s.expected = int(checkpoint.FixesUsed), checkpoint.CurrentSnapshot
+			s.tasks, s.taskIndex = checkpoint.Tasks, checkpoint.TaskIndex
+			s.attemptBase = int(checkpoint.Attempt) - 1 - s.fixes
+			if checkpoint.NextAction == ActionImplement && s.taskIndex > 0 {
+				s.attemptBase++
+			}
 			s.confirmedChecks = append([]PersistedCheckResult(nil), checkpoint.ConfirmedChecks...)
 			s.baselineChecks = append([]PersistedCheckResult(nil), checkpoint.BaselineChecks...)
 			if s.hasEvidenceChecks() {
@@ -434,10 +471,14 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 			return terminalError(ctx, err, "invalid plan outputs"), true
 		}
 	}
-	s.plan, s.outputs = planText, outputs
+	if !validTasks(planned.Tasks, outputs) {
+		s.history[len(s.history)-1].Failed = true
+		return terminalError(ctx, nil, "invalid plan outputs"), true
+	}
+	s.plan, s.outputs, s.tasks = planText, outputs, planned.Tasks
 	if p := s.persistent(); p != nil && planInvocation.Valid() {
 		if durable, ok := p.store.(DurableSnapshotStore); ok {
-			if err := durable.SavePlan(ctx, p.runID, PlanArtifact{Plan: planText, Outputs: outputs}); err != nil {
+			if err := durable.SavePlan(ctx, p.runID, PlanArtifact{Plan: planText, Outputs: outputs, Tasks: s.tasks}); err != nil {
 				return persistenceFailure(ctx, err), true
 			}
 		} else if err := p.store.SaveArtifact(ctx, p.runID, 1, RunArtifact{Name: "plan", Content: []byte(planText), Private: true}); err != nil {
@@ -454,24 +495,30 @@ func (s *runState) planStage(ctx context.Context) (Result, bool) {
 	return Result{}, false
 }
 
-// implementStage runs the initial writing attempt and verifies the working
-// copy against the baseline directly after it.
+// implementStage starts the first write of a task on the approved tree.
 func (s *runState) implementStage(ctx context.Context) (Result, bool) {
 	if result, done := contextResult(ctx); done {
 		return result, true
 	}
+	if s.taskIndex > 0 {
+		if err := stableStage(ctx, s.req.Workdir, s.baseline, s.expected, s.deps.Workspace); err != nil {
+			return terminalError(ctx, err, "workspace changed unexpectedly"), true
+		}
+		s.paths = nil
+	}
 	if p := s.persistent(); p != nil {
 		var err error
-		s.implementInvocation, err = p.begin(ctx, StageImplement, 1, 0)
+		s.implementInvocation, err = p.begin(ctx, StageImplement, LogicalAttempt(s.attempt()), 0)
 		if err != nil {
 			return persistenceFailure(ctx, err), true
 		}
 	}
-	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Phase: Implement}); err != nil {
-		s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1, Failed: true})
+	s.artifactVersion = 0
+	if _, err := s.deps.Developer.Develop(ctx, DeveloperRequest{Task: s.req.Task, Plan: s.activePlan(), Outputs: s.dueOutputs(), Workdir: s.req.Workdir, Phase: Implement}); err != nil {
+		s.history = append(s.history, StageRecord{Stage: "implement", Attempt: s.attempt(), Failed: true})
 		return terminalError(ctx, err, "implementation failed"), true
 	}
-	s.history = append(s.history, StageRecord{Stage: "implement", Attempt: 1})
+	s.history = append(s.history, StageRecord{Stage: "implement", Attempt: s.attempt()})
 	// A workspace written during cancellation must not proceed to the
 	// verification stages, even though the executor returned success.
 	if result, done := contextResult(ctx); done {
@@ -536,7 +583,7 @@ func (s *runState) continuePartial(ctx context.Context) (Result, bool) {
 	} else {
 		s.fixInvocation = invocation
 	}
-	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: DevelopmentPhase(kind), Attempt: int(s.partial.Fix), FixContext: fixContext, ContinuePartial: true}
+	request := DeveloperRequest{Task: s.req.Task, Plan: s.activePlan(), Outputs: s.dueOutputs(), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: DevelopmentPhase(kind), Attempt: int(s.partial.Fix), FixContext: fixContext, ContinuePartial: true}
 	if _, err := s.deps.Developer.Develop(ctx, request); err != nil {
 		s.history[len(s.history)-1].Failed = true
 		return terminalError(ctx, err, "partial continuation failed"), true
@@ -584,28 +631,32 @@ func (s *runState) captureAttempt(ctx context.Context) (Comparison, Result, bool
 			return Comparison{}, terminalError(ctx, ErrLocalOutput, "invalid plan outputs"), true
 		}
 	}
-	if s.fixes > 0 && expected.ID == s.expected.ID {
-		return Comparison{}, Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix made no changes"}, true
+	if s.attempt() > 1 && expected.ID == s.expected.ID {
+		reason := "fix made no changes"
+		if s.fixes == 0 {
+			reason = "no changes"
+		}
+		return Comparison{}, Result{State: domain.Rejected, Diff: comparison.Diff, Reason: reason}, true
 	}
 	if p := s.persistent(); p != nil {
 		if durable, ok := p.store.(DurableSnapshotStore); ok {
-			if err := durable.SaveAttemptVersion(ctx, p.runID, LogicalAttempt(s.fixes+1), s.artifactVersion, AttemptArtifact{Snapshot: expected, Baseline: s.baseline, Previous: s.expected, ChangedPaths: append([]string(nil), comparison.ChangedPaths...), Patch: []byte(comparison.Diff)}); err != nil {
+			if err := durable.SaveAttemptVersion(ctx, p.runID, LogicalAttempt(s.attempt()), s.artifactVersion, AttemptArtifact{Snapshot: expected, Baseline: s.baseline, Previous: s.expected, ChangedPaths: append([]string(nil), comparison.ChangedPaths...), Patch: []byte(comparison.Diff)}); err != nil {
 				stage.Failed = true
 				return Comparison{}, persistenceFailure(ctx, err), true
 			}
-		} else if err := p.store.SaveArtifact(ctx, p.runID, LogicalAttempt(s.fixes+1), RunArtifact{Name: fmt.Sprintf("snapshot-%s", expected.ID), Content: []byte(comparison.Diff), Private: true}); err != nil {
+		} else if err := p.store.SaveArtifact(ctx, p.runID, LogicalAttempt(s.attempt()), RunArtifact{Name: fmt.Sprintf("snapshot-%s", expected.ID), Content: []byte(comparison.Diff), Private: true}); err != nil {
 			stage.Failed = true
 			return Comparison{}, persistenceFailure(ctx, err), true
 		}
 		s.previous, s.expected = s.expected, expected
 		if s.implementInvocation.Valid() {
-			if err := p.complete(ctx, s.implementInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
+			if err := p.complete(ctx, s.implementInvocation, InvocationConfirmed, OutcomeConfirmed, s.writeCheckpoint(comparison.ChangedPaths)); err != nil {
 				stage.Failed = true
 				return Comparison{}, persistenceFailure(ctx, err), true
 			}
 			s.implementInvocation = ""
 		} else if s.fixInvocation.Valid() {
-			if err := p.complete(ctx, s.fixInvocation, InvocationConfirmed, OutcomeConfirmed, s.checkpoint(ActionCheck, OutcomeConfirmed)); err != nil {
+			if err := p.complete(ctx, s.fixInvocation, InvocationConfirmed, OutcomeConfirmed, s.writeCheckpoint(comparison.ChangedPaths)); err != nil {
 				stage.Failed = true
 				return Comparison{}, persistenceFailure(ctx, err), true
 			}
@@ -644,7 +695,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 		var checkInvocation InvocationID
 		if p := s.persistent(); p != nil {
 			var beginErr error
-			checkInvocation, beginErr = p.beginNumbered(ctx, StageCheck, LogicalAttempt(s.fixes+1), FixNumber(s.fixes), index+1)
+			checkInvocation, beginErr = p.beginNumbered(ctx, StageCheck, LogicalAttempt(s.attempt()), FixNumber(s.fixes), index+1)
 			if beginErr != nil {
 				return nil, nil, persistenceFailure(ctx, beginErr), true
 			}
@@ -655,14 +706,14 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			// quality verdict: it stops the run without consuming the
 			// fix budget and without a review. The started stage is kept
 			// in the history as failed.
-			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Snapshot: expected.ID, Failed: true})
+			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.attempt(), Snapshot: expected.ID, Failed: true})
 			return nil, nil, terminalError(ctx, err, "check failed"), true
 		}
 		if ctx.Err() != nil || check.Skipped {
 			// A configured command must produce a real result; the
 			// skipped status is reserved for runs without configured
 			// checks.
-			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, Check: &check, Snapshot: expected.ID, Failed: true})
+			s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.attempt(), Check: &check, Snapshot: expected.ID, Failed: true})
 			return nil, nil, terminalError(ctx, nil, "check failed"), true
 		}
 		check.Index = index
@@ -672,7 +723,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			check.Mode = "strict"
 		}
 		check.Argv = append([]string(nil), spec.Argv...)
-		s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.fixes + 1, CheckIndex: index, Check: &check, Snapshot: expected.ID})
+		s.history = append(s.history, StageRecord{Stage: "check", Attempt: s.attempt(), CheckIndex: index, Check: &check, Snapshot: expected.ID})
 		if err := stableStage(ctx, s.req.Workdir, s.baseline, expected, s.deps.Workspace); err != nil {
 			s.history[len(s.history)-1].Failed = true
 			return nil, nil, terminalError(ctx, err, "workspace changed unexpectedly"), true
@@ -715,7 +766,7 @@ func (s *runState) executeChecks(ctx context.Context, expected Snapshot) ([]Chec
 			if digestErr != nil {
 				return nil, nil, terminalError(ctx, digestErr, "invalid check evidence"), true
 			}
-			record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: LogicalAttempt(s.fixes + 1), CheckIndex: index, Phase: "current", SnapshotID: expected.ID, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(spec.Processor, "\x00"), Report: processed.Report, Digest: ref}
+			record := EvidenceRecord{ContractVersion: EvidenceContractVersion, RunID: s.runID, Attempt: LogicalAttempt(s.attempt()), CheckIndex: index, Phase: "current", SnapshotID: expected.ID, ExitCode: check.ExitCode, SourceTree: sourceTreeDigest(s.baseline.Index), Processor: strings.Join(spec.Processor, "\x00"), Report: processed.Report, Digest: ref}
 			evidenceRecord = &record
 		}
 		s.history[len(s.history)-1].Check = &check
@@ -851,16 +902,16 @@ func (s *runState) reviewStage(ctx context.Context, expected Snapshot, diff stri
 	// The history record of this stage is reserved before the reviewer call,
 	// so every outcome below marks exactly its own record.
 	record := len(s.history)
-	s.history = append(s.history, StageRecord{Stage: "review", Attempt: s.fixes + 1, Snapshot: expected.ID})
+	s.history = append(s.history, StageRecord{Stage: "review", Attempt: s.attempt(), Snapshot: expected.ID})
 	var reviewInvocation InvocationID
 	if p := s.persistent(); p != nil {
 		var beginErr error
-		reviewInvocation, beginErr = p.begin(ctx, StageReview, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+		reviewInvocation, beginErr = p.begin(ctx, StageReview, LogicalAttempt(s.attempt()), FixNumber(s.fixes))
 		if beginErr != nil {
 			return domain.Review{}, persistenceFailure(ctx, beginErr), true
 		}
 	}
-	raw, err := s.deps.Reviewer.Review(ctx, ReviewRequest{Task: s.req.Task, Plan: s.plan, Workdir: s.req.Workdir, Diff: diff, Checks: checks})
+	raw, err := s.deps.Reviewer.Review(ctx, ReviewRequest{Task: s.req.Task, Plan: s.activePlan(), Workdir: s.req.Workdir, Diff: diff, Checks: checks})
 	if err != nil {
 		s.history[record].Failed = true
 		return domain.Review{}, terminalError(ctx, err, "review failed"), true
@@ -886,14 +937,7 @@ func (s *runState) reviewStage(ctx context.Context, expected Snapshot, diff stri
 	}
 	s.history[record].Review = &review
 	if p := s.persistent(); p != nil && reviewInvocation.Valid() {
-		next := ActionFinalAccept
-		checkpoint := s.checkpoint(next, OutcomeConfirmed)
-		checkpoint.Verdict = review.Verdict
-		if review.Verdict == domain.RequestChanges {
-			next = ActionFix
-			checkpoint.NextAction = next
-			checkpoint.FixContext = &PersistedFixContext{Findings: append([]string(nil), review.Findings...)}
-		}
+		checkpoint := s.reviewCheckpoint(review)
 		if err := p.complete(ctx, reviewInvocation, InvocationConfirmed, OutcomeConfirmed, checkpoint); err != nil {
 			s.history[record].Failed = true
 			return domain.Review{}, persistenceFailure(ctx, err), true
@@ -942,15 +986,15 @@ func (s *runState) fixAttempt(ctx context.Context, comparison Comparison, expect
 	s.fixes++
 	if p := s.persistent(); p != nil {
 		var err error
-		s.fixInvocation, err = p.begin(ctx, StageFix, LogicalAttempt(s.fixes+1), FixNumber(s.fixes))
+		s.fixInvocation, err = p.begin(ctx, StageFix, LogicalAttempt(s.attempt()), FixNumber(s.fixes))
 		if err != nil {
 			return persistenceFailure(ctx, err), true
 		}
 	}
 	// The structured fix context is the single reason channel: the original
-	// task, plan, fix number and the full current diff are repeated on every
+	// task, scoped plan, fix number and the full current diff are repeated on every
 	// attempt, and the bounded context never aliases the run history.
-	request := DeveloperRequest{Task: s.req.Task, Plan: s.plan, Outputs: append([]PlannedOutput(nil), s.outputs...), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: s.fixes, FixContext: reason}
+	request := DeveloperRequest{Task: s.req.Task, Plan: s.activePlan(), Outputs: s.dueOutputs(), Workdir: s.req.Workdir, Diff: comparison.Diff, Phase: Fix, Attempt: s.fixes, FixContext: reason}
 	if _, err := s.deps.Developer.Develop(ctx, request); err != nil {
 		s.history = append(s.history, StageRecord{Stage: "fix", Attempt: s.fixes, Failed: true})
 		return terminalError(ctx, err, "fix failed"), true

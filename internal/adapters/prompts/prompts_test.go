@@ -68,6 +68,18 @@ func TestFixPromptCarriesOnlyCurrentCheckContext(t *testing.T) {
 	}
 }
 
+func TestIncompleteIsNotAReviewFinding(t *testing.T) {
+	r := engine.DeveloperRequest{Task: "task", Plan: "plan", Workdir: "/repo", Diff: "patch", Phase: engine.Fix, Attempt: 1, FixContext: &engine.FixContext{MissingOutputs: []string{"wiring.go"}}}
+	p, err := Fix(r)
+	if err != nil || !strings.Contains(p, "MISSING_TRACKED_OUTPUTS") || !strings.Contains(p, "wiring.go") || strings.Contains(p, "review-findings") {
+		t.Fatalf("invalid incomplete prompt: %v", err)
+	}
+	r.FixContext.Findings = []string{"mixed"}
+	if _, err := Fix(r); err == nil {
+		t.Fatal("accepted ambiguous fix")
+	}
+}
+
 func TestFixPromptCarriesOnlyCurrentFindings(t *testing.T) {
 	prompt, err := Fix(engine.DeveloperRequest{
 		Task: "fix review", Plan: "implement change", Workdir: "/repo", Diff: "full diff", Phase: engine.Fix, Attempt: 1,

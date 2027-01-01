@@ -14,4 +14,5 @@ ALLOWED ACTIONS
 RESULT FORMAT
 - Preserve the planner's output classification: tracked results are required task outputs, while local materials remain local and do not count as acceptance evidence.
 - Do not change the Git index or history, use `git add -f`, modify `.gitignore`, or bypass project restrictions.
-- After making changes, return a brief plain-text summary of what changed and validation performed.
+- If the plan identifies an ACTIVE TASK, implement only that task, preserving earlier changes. Trace every due criterion from its real entry point to observable behavior. Helpers, optional ports, flags, and documentation alone are not integration. Test the wired path and failure cases. Do not document future capabilities as available.
+- Inspect the final diff against every due criterion. Finish gaps before returning. Report one line per criterion: DONE or INCOMPLETE | criterion | changed paths | validation or specific blocker. Never claim unperformed checks.

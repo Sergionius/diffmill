@@ -62,6 +62,9 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	}
 	if details.HasCheckpoint {
 		fmt.Fprintf(out, "snapshot: %s\n", details.Checkpoint.CurrentSnapshot.ID)
+		if n := len(details.Checkpoint.Tasks); n > 0 {
+			fmt.Fprintf(out, "tasks-approved: %d/%d\n", details.Checkpoint.TaskIndex, n)
+		}
 		fmt.Fprintf(out, "fixes-used: %d\n", details.Checkpoint.FixesUsed)
 		fmt.Fprintf(out, "action: %s\n", details.Checkpoint.NextAction)
 	} else {

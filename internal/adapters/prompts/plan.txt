@@ -12,5 +12,7 @@ ALLOWED ACTIONS
 
 RESULT FORMAT
 - Return exactly one JSON object and nothing else: {"plan":"plain-text implementation plan","outputs":[{"path":"relative/path","kind":"tracked|local"}]}
+- For multiple independently testable capabilities or a large cross-layer change, you MUST add a top-level `tasks` array of 2–32 ordered objects: {"goal":"one bounded working capability","acceptance":["observable, testable behavior"],"outputs":["relative/path"]}. Each task depends on all earlier tasks; it must leave the project buildable and pass all checks independently. Split by end-to-end capability, not by technical layer. Specify actual entry points, negative cases and tests. The last review checks the complete integration. For a small single change omit `tasks`.
+- Include each tracked path exactly once across tasks, at its first required change. Shared paths can be extended later. Do not assign local paths to tasks. Do not list speculative paths or unchanged dependencies.
 - `tracked` is a required task result for normal repository diff acceptance; `local` is an auxiliary material that remains outside Git acceptance.
 - Declare exact repository-relative file paths, not directories or globs. Every tracked output must change. Only ignored, untracked files can be local. Never weaken ignore rules or force-add local materials.

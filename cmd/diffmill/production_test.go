@@ -287,11 +287,18 @@ printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then
-  printf 'v1\n' > greeting.txt
+  if [ "$FAKE_MODE" = staged ] && printf '%s' "$line" | grep -q 'ACTIVE TASK 2/2'; then
+    printf 'v2\n' > second.txt
+  else
+    printf 'v1\n' > greeting.txt
+  fi
   if [ "$FAKE_MODE" = local ]; then mkdir -p docs; printf 'local\n' > docs/notes.md; fi
 fi
 if printf '%s' "$line" | grep -q 'Diffmill Planner'; then
   if [ "$FAKE_MODE" = conflict ]; then plan='{"plan":"plan","outputs":[{"path":"docs/result.md","kind":"tracked"}]}' ; elif [ "$FAKE_MODE" = local ]; then plan='{"plan":"plan","outputs":[{"path":"docs/notes.md","kind":"local"},{"path":"greeting.txt","kind":"tracked"}]}' ; else plan='{"plan":"plan","outputs":[{"path":"greeting.txt","kind":"tracked"}]}' ; fi
+  if [ "$FAKE_MODE" = staged ]; then
+    plan='{"plan":"two capabilities","outputs":[{"path":"greeting.txt","kind":"tracked"},{"path":"second.txt","kind":"tracked"}],"tasks":[{"goal":"first","acceptance":["greet"],"outputs":["greeting.txt"]},{"goal":"second","acceptance":["reply"],"outputs":["second.txt"]}]}'
+  fi
 else plan='plan'; fi
 escaped=$(printf '%s' "$plan" | sed 's/\\/\\\\/g; s/"/\\"/g')
 stop=stop

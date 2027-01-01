@@ -43,6 +43,19 @@ func TestToolDetailsOnlyInTerminal(t *testing.T) {
 	}
 }
 
+func TestLiveStagedProgress(t *testing.T) {
+	var out strings.Builder
+	p := liveProgress{out: &out, cfg: engine.RunConfig{MaxFixes: 2}}
+	p.event(engine.Progress{Status: engine.InvocationStarted, Stage: engine.StageFix, Attempt: 5, FixNumber: 1, TaskIndex: 1, TaskCount: 3})
+	p.event(engine.Progress{Status: engine.InvocationConfirmed, MissingOutputs: 4})
+	p.event(engine.Progress{Status: engine.InvocationStarted, Stage: engine.StageReview, Attempt: 7, TaskIndex: 3, TaskCount: 3})
+	for _, want := range []string{"1/2", "task 2/3", "incomplete · missing tracked outputs: 4", "integration"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q: %s", want, out.String())
+		}
+	}
+}
+
 func TestLiveReviewFixAndEvidence(t *testing.T) {
 	var out strings.Builder
 	p := liveProgress{out: &out, tty: true, cfg: engine.RunConfig{DeveloperModel: "test/luna", DeveloperEffort: "medium", MaxFixes: 2}, checks: []engine.CheckSpec{{Argv: []string{"make", "check"}}}}

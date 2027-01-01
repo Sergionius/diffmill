@@ -9,15 +9,17 @@ import (
 // Progress is transient, never a source of workflow decisions or a durable log.
 // A stage has one start and one outcome. Tool and assistant updates are optional.
 type Progress struct {
-	Stage                          StageKind
-	Status                         InvocationStatus
-	Attempt, CheckNumber, ExitCode int
-	Skipped                        bool
-	Comparison                     string
-	Verdict                        domain.Verdict
-	Findings                       []string
-	Tool, Path, Message            string
-	Command, Pattern               string // untrusted, terminal previews only
+	Stage                           StageKind
+	Status                          InvocationStatus
+	Attempt, CheckNumber, ExitCode  int
+	TaskIndex, TaskCount, FixNumber int
+	MissingOutputs                  int
+	Skipped                         bool
+	Comparison                      string
+	Verdict                         domain.Verdict
+	Findings                        []string
+	Tool, Path, Message             string
+	Command, Pattern                string // untrusted, terminal previews only
 }
 
 type progressKey struct{}
@@ -31,12 +33,16 @@ func ProgressSink(ctx context.Context) func(Progress) {
 	return emit
 }
 
-func (s *runState) reportCompletion(ctx context.Context, status InvocationStatus) {
+func (s *runState) reportCompletion(ctx context.Context, result StageResult) {
+	status := result.Status
 	emit := ProgressSink(ctx)
 	if emit == nil || status == InvocationFinal {
 		return
 	}
 	e := Progress{Status: status}
+	if fix := result.Checkpoint.FixContext; fix != nil {
+		e.MissingOutputs = len(fix.MissingOutputs)
+	}
 	if status == InvocationConfirmed && len(s.history) > 0 {
 		record := s.history[len(s.history)-1]
 		if c := record.Check; c != nil {

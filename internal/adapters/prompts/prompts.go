@@ -130,6 +130,12 @@ func validateDeveloper(req engine.DeveloperRequest, phase engine.DevelopmentPhas
 }
 
 func renderFixContext(context *engine.FixContext) (string, error) {
+	if len(context.MissingOutputs) > 0 {
+		if context.Check != nil || len(context.Findings) > 0 {
+			return "", fmt.Errorf("incomplete context cannot include check or review feedback")
+		}
+		return renderFields(field("KIND", "incomplete"), field("MISSING_TRACKED_OUTPUTS", fmt.Sprintf("%q", context.MissingOutputs))), nil
+	}
 	if context.Check != nil && len(context.Findings) != 0 {
 		return "", fmt.Errorf("fix context must contain either check failure or findings")
 	}

@@ -23,6 +23,9 @@ func (s stopAfterCommit) CompleteStage(ctx context.Context, id engine.RunID, inv
 		return err
 	}
 	c := r.Checkpoint
+	if os.Getenv("DIFFMILL_TEST_STOP") == "task-approved" && c.TaskIndex == 1 && c.NextAction == engine.ActionImplement {
+		os.Exit(81)
+	}
 	if string(c.NextAction) == os.Getenv("DIFFMILL_TEST_STOP") && (c.NextAction != engine.ActionCheck || len(c.ConfirmedChecks) == 1) {
 		os.Exit(81)
 	}
@@ -64,6 +67,37 @@ func workflowID(t *testing.T, out string) string {
 	}
 	t.Fatalf("no ID: %s", out)
 	return ""
+}
+
+func TestProductionResumeApprovedTask(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir := newProductionRepository(t)
+	bin, log := newProviderDoubles(t, "staged")
+	withPath(t, bin)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkflowCrashHelper$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "DIFFMILL_TEST_STOP=task-approved")
+	data, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 81 {
+		t.Fatalf("crash: %v %s", err, data)
+	}
+	id := workflowID(t, string(data))
+	t.Chdir(dir)
+	if status := workflowCLI(t, 0, "status", id); !strings.Contains(status, "tasks-approved: 1/2") || !strings.Contains(status, "action: implement") {
+		t.Fatal(status)
+	}
+	workflowCLI(t, 0, "resume", id, "--check", "fake-check first", "--check", "fake-check second")
+	if status := workflowCLI(t, 0, "status", id); !strings.Contains(status, "tasks-approved: 2/2") || !strings.Contains(status, "state: accepted") {
+		t.Fatal(status)
+	}
+	calls := string(mustProductionRead(t, log))
+	for call, want := range map[string]int{"Diffmill Planner": 1, "Diffmill Implementer": 2, "fake-check first": 2, "fake-check second": 2, "Diffmill Reviewer": 3, "FINAL INTEGRATION:": 1} {
+		if got := strings.Count(calls, call); got != want {
+			t.Errorf("%s: %d want %d", call, got, want)
+		}
+	}
 }
 
 func TestProductionResumeConfirmedBoundaries(t *testing.T) {

@@ -40,6 +40,9 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 		return 1
 	}
 	data := map[string]any{"checks": d.Checks, "max_fixes": d.Config.MaxFixes, "fixes_used": d.Checkpoint.FixesUsed, "checks_confirmed": len(d.Checkpoint.ConfirmedChecks), "active": d.Active}
+	if n := len(d.Checkpoint.Tasks); n > 0 {
+		data["task_count"], data["tasks_approved"] = n, d.Checkpoint.TaskIndex
+	}
 	if d.Publication.Status != "" {
 		data["git"] = d.Publication
 	}

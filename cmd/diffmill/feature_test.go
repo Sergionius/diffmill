@@ -41,7 +41,9 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 		Workspace: git.Workspace{},
 		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
 			actors.calls = append(actors.calls, "plan")
-			return engine.PlanResult{Plan: "Update two files", Outputs: []engine.PlannedOutput{{Path: "first.txt", Kind: engine.TrackedResult}, {Path: "second.txt", Kind: engine.TrackedResult}}}, nil
+			// The reviewer discovers the second file; declaring it up front would
+			// send the first attempt straight to the completeness fix instead.
+			return engine.PlanResult{Plan: "Update the first file", Outputs: []engine.PlannedOutput{{Path: "first.txt", Kind: engine.TrackedResult}}}, nil
 		}),
 		Developer: developerFunc(func(_ context.Context, req engine.DeveloperRequest) (engine.DeveloperResult, error) {
 			actors.calls = append(actors.calls, map[engine.DevelopmentPhase]string{engine.Implement: "implement", engine.Fix: "fix"}[req.Phase])
@@ -113,6 +115,46 @@ func TestFeatureKeepsBaselineAcrossAttempts(t *testing.T) {
 	}
 	if got := string(mustRead(t, filepath.Join(dir, "second.txt"))); got != "two" {
 		t.Fatalf("second file=%q", got)
+	}
+}
+
+func TestFeatureMissingOutputsSkipReview(t *testing.T) {
+	t.Parallel()
+	dir := newFeatureRepository(t)
+	var writes, checks, reviews int
+	deps := cli.Dependencies{
+		Workspace: git.Workspace{},
+		Planner: plannerFunc(func(context.Context, engine.PlanRequest) (engine.PlanResult, error) {
+			return engine.DecodePlanResult(`{"plan":"both","outputs":[{"path":"first.txt","kind":"tracked"},{"path":"second.txt","kind":"tracked"}]}`)
+		}),
+		Developer: developerFunc(func(_ context.Context, r engine.DeveloperRequest) (engine.DeveloperResult, error) {
+			writes++
+			path := "first.txt"
+			if writes == 2 {
+				if r.Phase != engine.Fix || r.FixContext == nil || !reflect.DeepEqual(r.FixContext.MissingOutputs, []string{"second.txt"}) {
+					t.Fatal("missing continuation context")
+				}
+				path = "second.txt"
+			}
+			return engine.DeveloperResult{}, os.WriteFile(filepath.Join(dir, path), []byte(path), 0644)
+		}),
+		Checks: []engine.CheckSpec{{Name: "test", Argv: []string{"true"}}},
+		Checker: checkerFunc(func(context.Context, engine.CheckRequest) (engine.CheckResult, error) {
+			checks++
+			return engine.CheckResult{}, nil
+		}),
+		Reviewer: reviewerFunc(func(_ context.Context, r engine.ReviewRequest) (engine.ReviewResult, error) {
+			reviews++
+			if !strings.Contains(r.Diff, "first.txt") || !strings.Contains(r.Diff, "second.txt") {
+				t.Fatal("reviewed incomplete work")
+			}
+			return engine.ReviewResult{Raw: `{"verdict":"approve","findings":[]}`}, nil
+		}),
+	}
+	var out, errOut bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run", "feature", "both"}, dir, "dev", &out, &errOut, deps)
+	if code != 0 || writes != 2 || checks != 1 || reviews != 1 {
+		t.Fatalf("writes=%d checks=%d reviews=%d %s %s", writes, checks, reviews, out.String(), errOut.String())
 	}
 }
 

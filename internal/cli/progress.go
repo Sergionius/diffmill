@@ -154,12 +154,23 @@ func (p *liveProgress) begin(e engine.Progress) {
 	case engine.StageImplement, engine.StageFix:
 		model, effort = p.cfg.DeveloperModel, p.cfg.DeveloperEffort
 		if e.Stage == engine.StageFix {
-			p.label += fmt.Sprintf(" %d/%d", e.Attempt-1, p.cfg.MaxFixes)
+			fix := e.FixNumber
+			if fix == 0 {
+				fix = e.Attempt - 1
+			}
+			p.label += fmt.Sprintf(" %d/%d", fix, p.cfg.MaxFixes)
 		}
 	case engine.StageBaseline, engine.StageCheck:
 		if n := e.CheckNumber; n > 0 && n <= len(p.checks) {
 			p.label += fmt.Sprintf(" %d/%d", n, len(p.checks))
 			model = checkLabel(p.checks[n-1].Argv)
+		}
+	}
+	if e.TaskCount > 0 && e.Stage != engine.StageBaseline {
+		if e.TaskIndex == e.TaskCount {
+			p.label += " · integration"
+		} else {
+			p.label += fmt.Sprintf(" · task %d/%d", e.TaskIndex+1, e.TaskCount)
 		}
 	}
 	title := p.label
@@ -199,6 +210,8 @@ func (p *liveProgress) event(e engine.Progress) {
 		mark, color, result = "!", "33", "interrupted"
 	case e.Status != engine.InvocationConfirmed:
 		mark, color, result = "✗", "31", "failed"
+	case e.MissingOutputs > 0:
+		mark, color, result = "↻", "33", fmt.Sprintf("incomplete · missing tracked outputs: %d", e.MissingOutputs)
 	case e.Skipped:
 		mark, color, result = "–", "33", "skipped"
 	case e.Verdict == domain.RequestChanges:
