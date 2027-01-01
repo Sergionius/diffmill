@@ -1,0 +1,15 @@
+version: 1
+agents:
+  planner: {engine: pi, model: openai-codex/gpt-6.3-astra}
+  developer: {engine: pi, model: openai-codex/gpt-6.3-astra}
+  reviewer: {engine: pi, model: openai-codex/gpt-6.3-astra}
+workflows:
+  feature:
+    steps:
+      - agent: planner
+      - agent: developer
+      - run: [make, check]
+      - run: [git, diff, --check]
+      - agent: reviewer
+    max_fixes: 1
+    step_timeout: 8m

@@ -8,7 +8,9 @@ bin/diffmill --version
 go test -count=1 ./...
 ```
 
-Tests use local Git repositories and provider doubles; they must not require accounts, paid calls, credentials or ignored files. Keep fixtures synthetic or anonymized. Do not commit project-local configuration, run data, keys or root `docs/`. Do not bypass repository hooks.
+Tests use local Git repositories and provider doubles; they must not require accounts, paid calls, credentials or ignored files. Keep fixtures synthetic or anonymized. Do not commit project-local configuration, run data, private agent output or keys. Do not bypass repository hooks.
+
+Project documentation and implementation plans are versioned in [docs/](docs/README.md), including completed plans in `docs/plans/`. Review changes for secrets and machine-specific details before committing.
 
 The engine owns acceptance policy. Keep provider protocols and Git operations in adapters. Preserve the versioned JSON interface, global push permission, resume configuration checks, cancellation, private history and recoverability of partial work. Report security issues as described in [SECURITY.md](SECURITY.md).
 

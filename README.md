@@ -377,7 +377,7 @@ Worktrees isolate edits, not permissions. Agents and checks still run with your 
 
 ## Project information
 
-[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Project docs](docs/README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
 Release archives include license notices for the Go runtime and linked third-party modules.
 
@@ -386,7 +386,6 @@ Release archives include license notices for the Go runtime and linked third-par
 Requires Go 1.26+, Make, and Git. Automated tests use local fixtures and subprocesses; they do not call AI services, require provider credentials, or spend tokens.
 
 ```sh
-make check-docs
 make check
 go test -count=1 ./...
 make build

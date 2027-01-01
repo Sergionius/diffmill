@@ -1,0 +1,38 @@
+# Target Flutter format, not a working config. Includes post-MVP stages.
+version: 1
+agents:
+  planner: {engine: codex}
+  developer: {engine: pi}
+  reviewer: {engine: claude, model: opus, effort: high}
+limits:
+  max_duration: 45m
+  # max_cost_usd: 10  # only if the limit can be enforced
+workflows:
+  feature:
+    steps:
+      - id: plan
+        agent: planner
+        prompt: 'Prepare a plan and acceptance criteria: {{task}}'
+        output: plan.md
+      - id: plan-review
+        agent: reviewer
+        input: plan.md
+        prompt: Review the plan for completeness and risks
+        on_reject: {goto: plan, max_rounds: 2}
+      - id: approve-plan
+        confirm: Approve the plan?
+      - id: implement
+        agent: developer
+        input: plan.md
+        prompt: Implement the plan and address the feedback
+      - id: analyze
+        run: [flutter, analyze]
+      - id: test
+        run: [flutter, test]
+      - id: review
+        agent: reviewer
+        prompt: Compare the full diff with the task, plan and check results
+        on_reject: {goto: implement, max_rounds: 3}
+      - id: release-test
+        confirm: Send the verified revision to the test channel?
+        run: [cdt, run, test]

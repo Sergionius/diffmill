@@ -1,0 +1,15 @@
+# M4 contract, not the current configuration.
+version: 1
+agents:
+  planner: {engine: pi}
+  developer: {engine: pi}
+  reviewer: {engine: claude}
+workflows:
+  feature:
+    steps:
+      - agent: planner
+      - agent: developer
+      - run: [go, test, ./...]
+      - agent: reviewer
+    max_fixes: 2
+    step_timeout: 15m
