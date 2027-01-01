@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — 2027-01-01
+
+- Install the bundled agent skill for your user with `diffmill skill install`, inspect its source with `diffmill skill status`, and remove the link with `diffmill skill uninstall`.
+- Homebrew upgrades now update a linked skill automatically. For GitHub Releases, keep `skills/` beside the executable.
+- Existing files, directories and links to other sources are left untouched.
+
 ## 0.1.0 — 2026-12-31
 
 First public release for macOS and Linux.

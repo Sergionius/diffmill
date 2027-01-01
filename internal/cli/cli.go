@@ -57,6 +57,9 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		doctor(out, version)
 		return 0
 	}
+	if args[0] == "skill" && !hasJSONFlag(args) {
+		return runSkill(args[1:], out, errOut)
+	}
 	jsonMode := hasJSONFlag(args)
 	options, err := ParseOptions(args)
 	if err != nil {
@@ -216,6 +219,7 @@ const Help = `Diffmill — local-first software factory for coding agents
 
 Usage:
   diffmill [--help | --version | doctor]
+  diffmill skill install|status|uninstall
   diffmill init [--detect]
   diffmill config show [--json]
   diffmill config validate [--json]

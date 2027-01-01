@@ -247,7 +247,16 @@ Previews are bounded, strip terminal controls and filter common credential marke
 
 ## Agent CLI
 
-Install or link [skills/diffmill](skills/diffmill/SKILL.md) in your client's skills directory. Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first; only the human approves project trust. Use an installed binary or `./bin/diffmill` after `make build`.
+For clients that read `~/.agents/skills`, install the bundled skill once per user:
+
+```sh
+diffmill skill install
+diffmill skill status
+```
+
+Homebrew upgrades update the skill through a stable `opt` link. For GitHub Releases, keep `skills/` beside the executable and unpack upgrades into the same location. `diffmill skill uninstall` removes only the link pointing to this installation. Neither command replaces or deletes a different link, file, or directory. With `go install`, a standalone binary, or a different client directory, link or copy [skills/diffmill](skills/diffmill/SKILL.md) manually.
+
+Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first; only the human approves project trust. Use an installed binary or `./bin/diffmill` after `make build`.
 
 These are alternative invocations, not a script to run multiple times:
 
@@ -276,6 +285,7 @@ work. A detached command returns only after durable registration and its local c
 ## Commands and help
 
 ```text
+diffmill skill install|status|uninstall
 diffmill init
 diffmill run feature <task> [--planner PROVIDER] [--developer PROVIDER] [--reviewer PROVIDER]
     [--planner-model MODEL] [--developer-model MODEL] [--reviewer-model MODEL]
