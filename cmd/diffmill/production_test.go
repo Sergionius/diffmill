@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -83,6 +85,34 @@ func TestProductionFailedPiReviewCannotApprove(t *testing.T) {
 	code := runContext(context.Background(), []string{"run", "feature", "change", "--reviewer", "pi", "--reviewer-model", "test/reviewer", "--check", "fake-check"}, &out, &stderr)
 	if code != 1 || !strings.Contains(out.String(), "reason: review failed") {
 		t.Fatalf("exit=%d out=%q stderr=%q", code, out.String(), stderr.String())
+	}
+}
+
+func TestProductionPartialFailureDiagnostics(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir := newProductionRepository(t)
+	bin, _ := newProviderDoubles(t, "partial-error")
+	withPath(t, bin)
+	t.Chdir(dir)
+	out := workflowCLI(t, 1, "run", "feature", "change", "--developer", "pi", "--developer-model", "test/developer", "--check", "fake-check")
+	id := workflowID(t, out)
+	for _, report := range []string{out, workflowCLI(t, 0, "status", id), workflowCLI(t, 0, "logs", id), workflowCLI(t, 0, "status", id, "--json"), workflowCLI(t, 0, "logs", id, "--json")} {
+		if !strings.Contains(report, "provider_rate_limit") || strings.Contains(report, "PRIVATE-MARKER") {
+			t.Fatalf("unsafe or missing category: %s", report)
+		}
+	}
+	if advice := workflowCLI(t, 0, "recover", id, "--json"); !strings.Contains(advice, "resume_with_continue_partial") {
+		t.Fatal(advice)
+	}
+	t.Setenv("FAKE_MODE", "ok")
+	workflowCLI(t, 0, "resume", id, "--continue-partial", "--check", "fake-check")
+	if status := workflowCLI(t, 0, "status", id, "--json"); strings.Contains(status, "error_category") || !strings.Contains(status, `"state":"accepted"`) {
+		t.Fatal(status)
+	}
+	if logs := workflowCLI(t, 0, "logs", id, "--json"); strings.Count(logs, "provider_rate_limit") != 1 {
+		t.Fatal(logs)
 	}
 }
 
@@ -218,6 +248,32 @@ func TestProductionFixBudgetAndOrderedChecks(t *testing.T) {
 	if checks != 5 {
 		t.Fatalf("checks=%d, want the failed first check and both checks after each fix", checks)
 	}
+	id := workflowID(t, out.String())
+	if got := workflowCLI(t, 0, "findings", id); !strings.Contains(got, "private-final-finding") {
+		t.Fatal("terminal rejection dropped review findings")
+	}
+	watch := workflowCLI(t, 0, "watch", id, "--json")
+	var snapshot struct {
+		Data struct {
+			Cursor int64 `json:"cursor"`
+			Events []struct {
+				ID int64 `json:"id"`
+			} `json:"events"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(watch), &snapshot) != nil || snapshot.Data.Cursor == 0 || len(snapshot.Data.Events) < 2 || !strings.Contains(watch, `"next_action":"inspect_findings"`) {
+		t.Fatal(watch)
+	}
+	cursor := strconv.FormatInt(snapshot.Data.Cursor, 10)
+	end := workflowCLI(t, 0, "watch", id, "--after", cursor, "--json")
+	if !strings.Contains(end, `"events":[]`) || !strings.Contains(end, `"state":"rejected"`) {
+		t.Fatal(end)
+	}
+	for _, public := range []string{watch, end, workflowCLI(t, 0, "watch", id), workflowCLI(t, 0, "status", id, "--json"), workflowCLI(t, 0, "logs", id, "--json"), workflowCLI(t, 2, "findings", id, "--json")} {
+		if strings.Contains(public, "private-final-finding") {
+			t.Fatal("review content leaked")
+		}
+	}
 }
 
 func TestProductionPersistentLifecycleAndActiveLock(t *testing.T) {
@@ -287,6 +343,11 @@ printf 'pi %s\n' "$line" >> "$FAKE_LOG"
 id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
 if printf '%s' "$line" | grep -Eq 'Diffmill Implementer|Diffmill Fixer'; then
+  if [ "$FAKE_MODE" = partial-error ]; then
+    printf 'partial\n' > greeting.txt
+    printf '%s\n' '{"type":"agent_error","error":{"code":"rate_limit_exceeded","message":"PRIVATE-MARKER"}}' '{"type":"agent_settled"}'
+    exit 0
+  fi
   if [ "$FAKE_MODE" = staged ] && printf '%s' "$line" | grep -q 'ACTIVE TASK 2/2'; then
     printf 'v2\n' > second.txt
   else
@@ -304,7 +365,7 @@ escaped=$(printf '%s' "$plan" | sed 's/\\/\\\\/g; s/"/\\"/g')
 stop=stop
 if printf '%s' "$line" | grep -q 'Diffmill Reviewer'; then
   escaped='{\"verdict\":\"approve\",\"findings\":[]}'
-  if [ "$FAKE_MODE" = budget ]; then escaped='{\"verdict\":\"request-changes\",\"findings\":[\"again\"]}'; fi
+  if [ "$FAKE_MODE" = budget ]; then escaped='{\"verdict\":\"request-changes\",\"findings\":[\"private-final-finding\"]}'; fi
   if [ "$FAKE_MODE" = broken-review ]; then stop=error; fi
 fi
 printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s","content":[{"type":"text","text":"%s"}]}}\n' "$stop" "$escaped"

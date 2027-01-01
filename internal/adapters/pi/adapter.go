@@ -151,7 +151,7 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 		StdoutRecord: func(line []byte) error {
 			err := parsed.record(line)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: %w", engine.ProviderProtocol, err)
 			}
 			if parsed.settled {
 				finish()
@@ -168,14 +168,22 @@ func (a Adapter) call(ctx context.Context, workdir, prompt string, tools []strin
 			return "", engine.ErrInactivityTimeout
 		case errors.Is(result.TechnicalError, process.ErrActiveToolTimeout):
 			return "", engine.ErrActiveToolTimeout
+		case errors.Is(result.TechnicalError, process.ErrOutputLimit):
+			return "", engine.ProviderOutputLimit
+		case errors.Is(result.TechnicalError, engine.ProviderProtocol):
+			return "", result.TechnicalError
 		}
-		return "", fmt.Errorf("Pi process: %w", result.TechnicalError)
+		return "", fmt.Errorf("%w: Pi process: %w", engine.ProviderTransport, result.TechnicalError)
 	}
 	if result.ExitKind != process.ExitNormal || result.ExitCode != 0 {
-		return "", fmt.Errorf("Pi process ended with %s (exit %d)", piExitKind(result.ExitKind), result.ExitCode)
+		return "", fmt.Errorf("%w: Pi process ended with %s (exit %d)", engine.ProviderExit, piExitKind(result.ExitKind), result.ExitCode)
 	}
 	if err := parsed.validate(); err != nil {
-		return "", err
+		var failure engine.ProviderFailure
+		if errors.As(err, &failure) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %w", engine.ProviderProtocol, err)
 	}
 	return parsed.final, nil
 }

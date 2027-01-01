@@ -135,7 +135,7 @@ func (s *runState) finish(ctx context.Context, result Result) Result {
 			if result.State == domain.Interrupted || ctx.Err() != nil {
 				status, outcome = InvocationInterrupted, OutcomeInterrupted
 			}
-			if err := p.complete(cleanup, s.lastInvocation, status, outcome, Checkpoint{}); err != nil {
+			if err := p.persistResult(cleanup, s.lastInvocation, StageResult{Status: status, Outcome: outcome, ErrorCategory: result.ErrorCategory}); err != nil {
 				return persistenceFailure(ctx, err)
 			}
 		}
@@ -145,6 +145,11 @@ func (s *runState) finish(ctx context.Context, result Result) Result {
 	cp.FinalState = result.State
 	if result.Review != nil {
 		cp.Verdict = result.Review.Verdict
+		// Finalization replaces the confirmed review checkpoint. Retain its
+		// private findings, but never schedule another fix on a terminal run.
+		if result.State == domain.Rejected && cp.Verdict == domain.RequestChanges {
+			cp.FixContext = &PersistedFixContext{Findings: append([]string(nil), result.Review.Findings...)}
+		}
 	}
 	if err := p.complete(ctx, s.lastInvocation, InvocationFinal, OutcomeFinal, cp); err != nil {
 		return persistenceFailure(ctx, err)
@@ -160,5 +165,5 @@ func persistenceFailure(ctx context.Context, err error) Result {
 	if ctx.Err() != nil {
 		return terminalError(ctx, ctx.Err(), "persistence failure")
 	}
-	return Result{State: domain.Failed, Reason: "persistence failure"}
+	return Result{State: domain.Failed, Reason: "persistence failure", ErrorCategory: "persistence_failed"}
 }

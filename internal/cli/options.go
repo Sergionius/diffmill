@@ -41,6 +41,7 @@ type Options struct {
 	Attempt         int
 	Tail            int
 	Follow          bool
+	After           int64
 	Quiet, Verbose  bool
 	ContinuePartial bool
 	Detect          bool
@@ -77,6 +78,19 @@ func ParseOptions(args []string) (Options, error) {
 		}
 	}
 	opts := Options{Planner: ProviderPi, Developer: ProviderPi, Reviewer: ProviderClaude, JSON: jsonMode}
+	if len(args) > 0 && (args[0] == "watch" || args[0] == "findings") {
+		return parseObservation(args, jsonMode)
+	}
+	if len(args) > 0 && args[0] == "plan" {
+		if jsonMode || len(args) != 3 || args[1] != "export" {
+			return Options{}, fmt.Errorf("expected plan export RUN_ID (text only)")
+		}
+		id := engine.RunID(args[2])
+		if !id.Valid() || id == "." || id == ".." || strings.HasPrefix(args[2], "--") {
+			return Options{}, fmt.Errorf("invalid run ID")
+		}
+		return Options{Command: "plan export", RunID: id}, nil
+	}
 	if len(args) >= 1 && args[0] == "init" {
 		opts := Options{Command: "init", JSON: jsonMode}
 		if len(args) == 2 && args[1] == "--detect" {

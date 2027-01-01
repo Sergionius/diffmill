@@ -117,6 +117,9 @@ func Report(r engine.Result) string {
 	}
 	if r.Reason != "" {
 		fmt.Fprintf(&b, "reason: %s\n", safeReason(r.Reason))
+		if category := engine.SafeErrorCategory(r.ErrorCategory); category != "" {
+			fmt.Fprintln(&b, "error_category:", category)
+		}
 	}
 	return b.String()
 }

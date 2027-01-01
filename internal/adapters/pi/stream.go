@@ -90,7 +90,7 @@ func (s *stream) record(line []byte) error {
 					}
 				}
 			case "error":
-				s.terminal = errors.New("Pi assistant failed")
+				s.terminal = providerError(message, engine.ProviderAssistant)
 			default:
 				return errors.New("Pi assistant did not complete successfully")
 			}
@@ -103,10 +103,10 @@ func (s *stream) record(line []byte) error {
 		s.settled = true
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "agent_error", "terminal_error", "fatal_error":
-		s.terminal = providerError(event, "Pi reported a terminal error")
+		s.terminal = providerError(event, engine.ProviderAssistant)
 	case "error":
 		if terminalError(event) {
-			s.terminal = providerError(event, "Pi reported a terminal error")
+			s.terminal = providerError(event, engine.ProviderAssistant)
 		}
 	case "auto_retry_start":
 		s.final = ""
@@ -114,10 +114,10 @@ func (s *stream) record(line []byte) error {
 		s.terminal = nil
 		return s.send(process.ActivityEvent{Kind: process.ActivityProgress})
 	case "auto_retry_end":
-		if exhausted, _ := event["exhausted"].(bool); exhausted {
-			s.terminal = errors.New("Pi exhausted internal retries")
-		} else if success, ok := event["success"].(bool); !ok || !success {
-			s.terminal = errors.New("Pi exhausted internal retries")
+		exhausted, _ := event["exhausted"].(bool)
+		success, _ := event["success"].(bool)
+		if exhausted || !success {
+			s.terminal = engine.ProviderRetries
 		} else if s.retrying {
 			s.terminal = nil
 		}
@@ -153,7 +153,7 @@ func (s *stream) validate() error {
 		return errors.New("Pi agent_settled event is missing")
 	}
 	if strings.TrimSpace(s.final) == "" {
-		return errors.New("Pi final response is missing")
+		return engine.ProviderMissingFinal
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func stringField(event map[string]any, name string) string {
 	return value
 }
 
-func providerError(event map[string]any, fallback string) error {
+func providerError(event map[string]any, fallback error) error {
 	code, _ := event["code"].(string)
 	if nested, ok := event["error"].(map[string]any); ok {
 		code, _ = nested["code"].(string)
@@ -195,8 +195,10 @@ func providerError(event map[string]any, fallback string) error {
 		return engine.ErrUnknownModel
 	case "authentication_error", "unauthorized", "auth_error":
 		return engine.ErrAuthorization
+	case "rate_limit", "rate_limit_exceeded", "rate_limit_error":
+		return engine.ProviderRateLimit
 	default:
-		return errors.New(fallback)
+		return fallback
 	}
 }
 

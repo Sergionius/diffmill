@@ -56,6 +56,9 @@ func jsonResultWithPath(w io.Writer, r engine.Result, worktreePath string) int {
 		response.NextAction = "inspect_git"
 	} else if code != 0 {
 		response.ErrorCode = string(st)
+		if category := engine.SafeErrorCategory(r.ErrorCategory); category != "" {
+			response.Data = map[string]any{"error_category": category}
+		}
 		switch response.Reason {
 		case "timeout", "inactivity timeout", "active tool timeout":
 			response.ErrorCode = "provider_timeout"

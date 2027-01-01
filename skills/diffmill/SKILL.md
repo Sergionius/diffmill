@@ -26,10 +26,18 @@ TASK
 diffmill status RUN_ID --wait --timeout 5m --json
 ```
 
+`status --wait` reports state changes only. For stage-level progress use:
+
+```sh
+diffmill watch RUN_ID --json [--after CURSOR] [--timeout 30s]
+```
+
+`watch` is the agent loop: it returns after one batch of new events, a timeout heartbeat, or a final state. Pass the previous `data.cursor` as `--after` and repeat while `data.active` is true. Each response has the same safe fields as `status --json` plus `data.events`.
+
 Keep the returned `run_id`. Tell the user once which task is running and where. A successful launch or status query does **not** mean acceptance. Inspect `state`. On `error_code: timeout` inspect `status RUN_ID --json` and wait again if active; do not start over. Avoid narrating every poll. For a requested cancellation use `stop RUN_ID --json`, then verify the resulting status. Never signal a PID directly.
 
 ## Finish or recover
 
-- Inspect the final diff and `logs RUN_ID --tail 20 --json`. Report run ID, outcome, checks, review, changed paths, and any required next action concisely. `accepted_with_baseline` means known failures remain. `unverified` is not acceptance. Report commits and pushes only when confirmed by `data.git` in the run or status response. An accepted run can still have a failed push.
+- Inspect the final diff and `watch RUN_ID --json` (or `logs RUN_ID --tail 20 --json`). When `next_action` is `inspect_findings`, read them with `findings RUN_ID`. Report run ID, outcome, checks, review, changed paths, and any required next action concisely. `accepted_with_baseline` means known failures remain. `unverified` is not acceptance. Report commits and pushes only when confirmed by `data.git` in the run or status response. An accepted run can still have a failed push.
 - On interruption inspect `recover RUN_ID --json`, status and Git changes. Recovery advice is conservative, not authorization. If requested and safe, use `resume RUN_ID --detach --json` with the original extra `--check` arguments in order. Never automatically retry a failed write or pass `--continue-partial` without explicit review and approval. Do not change project config to force recovery.
 - For an older build without structured output use `doctor`, foreground `run feature` with a single task argument, and `status RUN_ID`. Never invent unsupported flags.

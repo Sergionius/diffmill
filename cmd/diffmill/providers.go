@@ -118,7 +118,7 @@ func projectHasProcessor(p config.ProjectConfig) bool {
 }
 
 func productionRuntimeDependencies(ctx context.Context, workdir string, options cli.Options) (cli.Dependencies, func() error, error) {
-	if options.Command == "status" || options.Command == "logs" || options.Command == "history" || options.Command == "recover" {
+	if options.Command == "status" || options.Command == "logs" || options.Command == "history" || options.Command == "recover" || options.Command == "watch" || options.Command == "findings" {
 		resources, err := openHistoryStorage(ctx, workdir)
 		if err != nil {
 			if os.IsNotExist(err) {

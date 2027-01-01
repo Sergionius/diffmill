@@ -152,7 +152,7 @@ workflows:
     auto_push: false
 ```
 
-Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first. Export refuses symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
+Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first. Preflight and private auto-save reject symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
 
 ### Automatic commits and pushes
 
@@ -215,7 +215,38 @@ With the project example above, the effective order is `go vet ./...`, `go test 
 
 ## Run history and recovery
 
-Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Runs record the effective providers, models, fix budget, timeout, configuration version, project file hash and check fingerprints. Treat task text, diffs and diagnostic artifacts as private.
+For a failed stage, inspect `diffmill status RUN_ID` and `diffmill logs RUN_ID --tail 10`. `status --json` reports the latest failed invocation's optional `data.error_category`; `logs --json` keeps `error_category` on the corresponding event even after a successful resume. Older records may have no category. A successful status query does not mean the run succeeded.
+
+- `call_timeout` means the step deadline expired; `inactivity_timeout` means the watchdog saw no qualifying activity; `active_tool_timeout` means a tool ran too long.
+- Pi distinguishes `provider_exit`, `provider_transport`, `provider_protocol`, `provider_missing_final`, `provider_output_limit`, `provider_assistant_error`, `provider_rate_limit` and `provider_retries_exhausted`. `provider_failed` is a fallback when no more specific cause is available. The category never includes provider messages or raw output.
+- For interrupted writes, inspect the diff and `diffmill recover RUN_ID --json` before deciding whether to continue. A category does not authorize a retry.
+
+Every production run gets a Run ID and is stored under `.diffmill/`. After planning, inspect the saved plan with `diffmill plan export RUN_ID`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Runs record the effective providers, models, fix budget, timeout, configuration version, project file hash and check fingerprints. Treat task text, diffs and diagnostic artifacts as private.
+
+### Watch a run
+
+```sh
+diffmill watch RUN_ID             # live progress in a terminal; Ctrl-C stops only the viewer
+diffmill watch RUN_ID --json      # one bounded batch for an agent
+```
+
+For agents, pass the previous `data.cursor` as `--after CURSOR` and repeat while `data.active` is true. Each call returns one JSON object with the same safe summary as `status --json`, plus `data.events` (each with its own `id`), `data.cursor` and `data.heartbeat` (`true` when nothing new arrived within `--timeout`, default 30s). `next_action` is `wait`, `recover`, `inspect_findings`, `inspect_git` or `none`. Events are never lost: the cursor is the last delivered event ID.
+
+### Export a plan for review
+
+`diffmill plan export RUN_ID` prints Markdown to stdout from the current repository's saved run. It includes ordered tasks, acceptance criteria, required paths and all planned outputs with their kinds. The command is text-only (`--json` is rejected). It starts no agents and writes no files.
+
+**Inspect the plan for sensitive information before sharing or tracking it.** To keep reviewed documentation in version control, leave private `auto_save_plan` off and use a Git-visible directory. Explicit export works regardless of that setting or ignore rules. From the repository root, with `docs/plans/` already present, choose a new filename:
+
+```sh
+diffmill plan export RUN_ID > docs/plans/reviewed-plan.md
+```
+
+The shell handles `>` and can truncate an existing file **before Diffmill starts**, even if export fails. Check the result before tracking it. Markdown is documentation only: it cannot be imported, trigger replanning or change resume state.
+
+When a run ends `rejected` with review findings, they are private and not part of any JSON response. `diffmill findings RUN_ID` prints them (text only, one quoted line each); `status` and `watch` report `findings_count` and `next_action: inspect_findings`. Review them and the diff before deciding whether a new run is justified.
+
+### Resume a run
 
 To resume an unfinished run, repeat only the original additional CLI checks, in their original order:
 
@@ -286,6 +317,9 @@ diffmill run feature <task> [--planner PROVIDER] [--developer PROVIDER] [--revie
     [--check 'command [args...]']...
 diffmill status [run-id]
 diffmill logs <run-id> [--attempt N]
+diffmill watch RUN_ID --json [--after CURSOR]
+diffmill findings RUN_ID
+diffmill plan export RUN_ID
 diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 

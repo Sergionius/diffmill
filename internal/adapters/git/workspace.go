@@ -187,7 +187,8 @@ func (Workspace) Verify(ctx context.Context, dir string, baseline engine.Baselin
 // the run started in. No global os.Chdir is involved.
 func repositoryRoot(ctx context.Context, dir string) (string, error) {
 	stdout, _, err := command(ctx, dir, nil, "rev-parse", "--show-toplevel")
-	root := strings.TrimSpace(stdout)
+	// Strip only Git's record terminator. Spaces can be part of the checkout name.
+	root := strings.TrimSuffix(stdout, "\n")
 	if err != nil {
 		return "", fmt.Errorf("not a Git repository: %w", err)
 	}

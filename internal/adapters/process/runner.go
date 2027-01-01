@@ -346,6 +346,8 @@ func runWithPolicy(ctx context.Context, req Request, policy TimeoutPolicy) Resul
 	return result
 }
 
+var ErrOutputLimit = errors.New("process output limit")
+
 func readStdout(r io.Reader, dst *strings.Builder, maxOutput, maxRecord int, callback func([]byte) error) error {
 	br := bufio.NewReader(r)
 	total := 0
@@ -354,10 +356,10 @@ func readStdout(r io.Reader, dst *strings.Builder, maxOutput, maxRecord int, cal
 		if len(record) > 0 {
 			total += len(record)
 			if total > maxOutput {
-				return fmt.Errorf("stdout exceeds %d bytes", maxOutput)
+				return fmt.Errorf("%w: stdout exceeds %d bytes", ErrOutputLimit, maxOutput)
 			}
 			if len(record) > maxRecord {
-				return fmt.Errorf("stdout record exceeds %d bytes", maxRecord)
+				return fmt.Errorf("%w: stdout record exceeds %d bytes", ErrOutputLimit, maxRecord)
 			}
 			_, _ = dst.Write(record)
 			if callback != nil {
@@ -416,7 +418,7 @@ func readOutput(r io.Reader, dst *strings.Builder, max int) error {
 	limited := io.LimitReader(r, int64(max)+1)
 	data, err := io.ReadAll(limited)
 	if len(data) > max {
-		return fmt.Errorf("stderr exceeds %d bytes", max)
+		return fmt.Errorf("%w: stderr exceeds %d bytes", ErrOutputLimit, max)
 	}
 	_, _ = dst.Write(data)
 	if err != nil && !errors.Is(err, os.ErrClosed) {

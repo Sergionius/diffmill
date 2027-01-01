@@ -39,6 +39,20 @@ type PlanResult struct {
 	Tasks   []PlanTask
 }
 
+// DecodePlanArtifact applies the planner's schema and repository path rules
+// to a persisted plan without consulting or changing recovery state.
+func DecodePlanArtifact(data []byte, root string) (PlanArtifact, error) {
+	result, err := DecodePlanResult(string(data))
+	if err != nil {
+		return PlanArtifact{}, err
+	}
+	outputs, err := validatePlannedOutputs(result.Outputs, root)
+	if err != nil {
+		return PlanArtifact{}, err
+	}
+	return PlanArtifact{Plan: result.Plan, Outputs: outputs, Tasks: result.Tasks}, nil
+}
+
 func DecodePlanResult(raw string) (PlanResult, error) {
 	if !utf8.ValidString(raw) || validateObjectFields([]byte(raw), "plan", "outputs", "tasks") != nil {
 		return PlanResult{}, errors.New("invalid plan result")
@@ -245,13 +259,14 @@ type StageRecord struct {
 }
 
 type Result struct {
-	Publication  Publication
-	RunID        RunID
-	State        domain.State
-	Diff, Reason string
-	ChangedPaths []string
-	Review       *domain.Review
-	History      []StageRecord
+	Publication   Publication
+	RunID         RunID
+	State         domain.State
+	Diff, Reason  string
+	ErrorCategory string
+	ChangedPaths  []string
+	Review        *domain.Review
+	History       []StageRecord
 }
 
 // Safe terminal workspace conditions. Workspace implementations report

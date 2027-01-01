@@ -45,12 +45,18 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 	fmt.Fprintf(out, "run: %s\nhead: %s\nplanner: %s\ndeveloper: %s\nreviewer: %s\nchecks: %s\nfixes: %d\n", details.RunID, details.Baseline.Head, details.Config.Planner, details.Config.Developer, details.Config.Reviewer, checks, details.Config.MaxFixes)
 	fmt.Fprintf(out, "state: %s\n", statusState(details))
 	fmt.Fprint(out, publicationText(details.Publication))
+	if n := len(finalFindings(details)); n > 0 {
+		fmt.Fprintf(out, "findings: %d (private: diffmill findings %s)\n", n, details.RunID)
+	}
 	for _, entry := range details.History {
 		fmt.Fprintf(out, "stage: %s attempt=%d status=%s outcome=%s\n", entry.Kind, entry.Attempt, entry.Status, entry.Outcome)
 	}
 	if events, err := deps.History.Events(ctx, options.RunID, nil); err == nil {
+		if category := latestErrorCategory(details, events); category != "" {
+			fmt.Fprintln(out, "error_category:", category)
+		}
 		for _, event := range events {
-			if event.Stage != engine.StageCheck && event.Stage != engine.StageBaseline || event.Kind != "completed" {
+			if event.Stage != engine.StageCheck && event.Stage != engine.StageBaseline || event.Kind != "completed" || event.Status != engine.InvocationConfirmed {
 				continue
 			}
 			fmt.Fprintf(out, "check: command=#%d stage=%s exit=%d", event.CheckIndex, event.Stage, event.ExitCode)
@@ -74,6 +80,19 @@ func runStatus(ctx context.Context, options Options, out io.Writer, deps Depende
 		fmt.Fprintln(out, "continue: explicit continuation required (--continue-partial)")
 	}
 	return 0
+}
+
+// A successful resume must not inherit the previous invocation's failure.
+func latestErrorCategory(d engine.RunDetails, events []engine.HistoryEvent) string {
+	if len(d.History) == 0 || len(events) == 0 {
+		return ""
+	}
+	last, event := d.History[len(d.History)-1], events[len(events)-1]
+	if last.InvocationID != event.InvocationID || last.Status != event.Status ||
+		(last.Status != engine.InvocationTechnicalError && last.Status != engine.InvocationInterrupted) {
+		return ""
+	}
+	return engine.SafeErrorCategory(event.ErrorCategory)
 }
 
 func runStatusWait(ctx context.Context, options Options, out io.Writer, deps Dependencies) int {

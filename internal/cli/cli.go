@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Sergionius/diffmill/internal/adapters/git"
+	"github.com/Sergionius/diffmill/internal/adapters/storage"
 	"github.com/Sergionius/diffmill/internal/config"
 	"github.com/Sergionius/diffmill/internal/domain"
 	"github.com/Sergionius/diffmill/internal/engine"
@@ -70,6 +71,18 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 		fmt.Fprintln(errOut, err)
 		fmt.Fprint(errOut, Help)
 		return 2
+	}
+	if options.Command == "plan export" {
+		plan, err := storage.ReadRepositoryPlan(ctx, workdir, options.RunID)
+		if err != nil {
+			fmt.Fprintln(errOut, "plan export: saved plan missing, unsafe or invalid")
+			return 1
+		}
+		if _, err := io.WriteString(out, storage.PlanMarkdown(options.RunID, plan)); err != nil {
+			fmt.Fprintln(errOut, "plan export: could not write Markdown")
+			return 1
+		}
+		return 0
 	}
 	if isSetupCommand(options.Command) && setup != nil {
 		return renderSetup(out, errOut, setup(ctx, workdir, options, stdin, out, errOut), options.JSON)
@@ -176,6 +189,16 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	if options.Command == "stop" {
 		return runStop(ctx, options, out, deps)
 	}
+	if options.Command == "watch" {
+		if options.JSON {
+			return runWatch(ctx, options, out, deps)
+		}
+		options.Follow = true
+		return runLogs(ctx, options, out, deps)
+	}
+	if options.Command == "findings" {
+		return runFindings(ctx, options, out, errOut, deps)
+	}
 	if options.Command == "logs" {
 		if options.JSON {
 			return runLogsJSON(ctx, options, out, deps)
@@ -233,10 +256,22 @@ Usage:
   diffmill status [run-id] [--wait] [--timeout 30s] [--json]
   diffmill stop <run-id> [--json]
   diffmill logs <run-id> [--attempt N] [--tail N] [--follow | --json]
+  diffmill watch RUN_ID   (live progress; Ctrl-C stops only the viewer)
+  diffmill watch RUN_ID --json [--after CURSOR] [--timeout 30s]
+  diffmill findings RUN_ID   (private final review findings, text only)
   diffmill history [--json]
+  diffmill plan export RUN_ID   (Markdown to stdout, text only)
   diffmill recover <run-id> [--json]
   diffmill resume <run-id> [--continue-partial] [--detach] [--quiet | --verbose | --json]
       [--check 'command [args...]']...
+
+Agent watch returns one batch of new events or a heartbeat. Reuse data.cursor
+as --after while data.active is true. Read state before treating work as accepted.
+Review sensitive plan content before sharing or tracking it. Example:
+  diffmill plan export RUN_ID > docs/plans/reviewed-plan.md
+The shell can overwrite this file even on failure. Unlike optional private
+auto-save to ignored files, redirection can target tracked docs. Markdown
+cannot be imported, used to replan or change resume state.
 
 Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured
 in global/project YAML or explicitly with the role model flags.
@@ -248,7 +283,8 @@ Providers are selected independently; checks execute directly from the Git root,
 without shell interpretation. Run diffmill init to create the project template.
 Evidence acceptance may report accepted_with_baseline (exit 0) when only confirmed
 pre-existing issues remain. JSON mode emits one schema_version=1 object on stdout,
-with no task, argv, provider output, diagnostics, or secrets. Task files and stdin
+with no task, argv, provider output, raw diagnostics, or secrets. For failed stages,
+inspect error_category in status and logs (also available in JSON). Task files and stdin
 are bounded to 1 MiB and must contain non-empty UTF-8 text.
 `
 

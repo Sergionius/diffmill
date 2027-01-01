@@ -39,6 +39,22 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 		jsonError(out, "run_not_found", 1)
 		return 1
 	}
+	data := statusData(d)
+	if len(d.History) > 0 {
+		last := d.History[len(d.History)-1]
+		if last.Status == engine.InvocationTechnicalError || last.Status == engine.InvocationInterrupted {
+			if events, err := deps.History.Events(ctx, o.RunID, &last.Attempt); err == nil {
+				if category := latestErrorCategory(d, events); category != "" {
+					data["error_category"] = category
+				}
+			}
+		}
+	}
+	encodeJSON(out, statusResponse(d, data))
+	return 0
+}
+
+func statusData(d engine.RunDetails) map[string]any {
 	data := map[string]any{"checks": d.Checks, "max_fixes": d.Config.MaxFixes, "fixes_used": d.Checkpoint.FixesUsed, "checks_confirmed": len(d.Checkpoint.ConfirmedChecks), "active": d.Active}
 	if n := len(d.Checkpoint.Tasks); n > 0 {
 		data["task_count"], data["tasks_approved"] = n, d.Checkpoint.TaskIndex
@@ -50,6 +66,13 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 		last := d.History[len(d.History)-1]
 		data["stage"], data["attempt"] = last.Kind, last.Attempt
 	}
+	if n := len(finalFindings(d)); n > 0 {
+		data["findings_count"] = n
+	}
+	return data
+}
+
+func statusResponse(d engine.RunDetails, data map[string]any) JSONResponse {
 	next := "recover"
 	if d.Active {
 		next = "wait"
@@ -58,8 +81,7 @@ func runStatusJSON(ctx context.Context, o Options, out io.Writer, deps Dependenc
 	} else if d.Checkpoint.FinalState != "" {
 		next = "none"
 	}
-	encodeJSON(out, JSONResponse{OK: true, RunID: safeID(d.RunID), State: statusState(d), NextAction: next, Data: data})
-	return 0
+	return JSONResponse{OK: true, RunID: safeID(d.RunID), State: statusState(d), NextAction: next, Data: data}
 }
 
 type safeEvent struct {
@@ -94,14 +116,22 @@ func runLogsJSON(ctx context.Context, o Options, out io.Writer, deps Dependencie
 	if o.Tail > 0 && len(events) > o.Tail {
 		events = events[len(events)-o.Tail:]
 	}
+	encodeJSON(out, JSONResponse{OK: true, RunID: safeID(o.RunID), ExitCode: 0, Data: safeEvents(events)})
+	return 0
+}
+
+func safeEvents(events []engine.HistoryEvent) []safeEvent {
 	data := make([]safeEvent, 0, len(events))
 	for _, e := range events {
-		event := safeEvent{Attempt: int(e.Attempt), Stage: string(e.Stage), Status: string(e.Status), Verdict: e.Verdict, ErrorCategory: e.ErrorCategory, Comparison: e.ComparisonKind}
-		if e.Kind == "completed" && (e.Stage == engine.StageCheck || e.Stage == engine.StageBaseline) {
-			event.ExitCode = &e.ExitCode
-		}
-		data = append(data, event)
+		data = append(data, publicEvent(e))
 	}
-	encodeJSON(out, JSONResponse{OK: true, RunID: safeID(o.RunID), ExitCode: 0, Data: data})
-	return 0
+	return data
+}
+
+func publicEvent(e engine.HistoryEvent) safeEvent {
+	event := safeEvent{Attempt: int(e.Attempt), Stage: string(e.Stage), Status: string(e.Status), Verdict: e.Verdict, ErrorCategory: engine.SafeErrorCategory(e.ErrorCategory), Comparison: e.ComparisonKind}
+	if e.Kind == "completed" && e.Status == engine.InvocationConfirmed && (e.Stage == engine.StageCheck || e.Stage == engine.StageBaseline) {
+		event.ExitCode = &e.ExitCode
+	}
+	return event
 }

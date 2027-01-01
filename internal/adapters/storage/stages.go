@@ -127,7 +127,9 @@ func (s *SQLiteStore) CompleteStage(ctx context.Context, runID engine.RunID, inv
 	completedEvent := Event{RunID: runID, Attempt: engine.LogicalAttempt(attempt), InvocationID: invocationID, Kind: "completed", Stage: engine.StageKind(kind), Status: result.Status, Outcome: result.Outcome, OccurredAt: completedAt, SnapshotID: result.Checkpoint.CurrentSnapshot.ID}
 	cp := result.Checkpoint
 	completedEvent.Verdict = string(cp.Verdict)
-	if final {
+	if result.Status == engine.InvocationTechnicalError || result.Status == engine.InvocationInterrupted {
+		completedEvent.ErrorCategory = engine.SafeErrorCategory(result.ErrorCategory)
+	} else if final {
 		completedEvent.Kind = "final"
 		completedEvent.Message = string(cp.FinalState)
 	} else if kind == string(engine.StageCheck) || kind == string(engine.StageBaseline) {

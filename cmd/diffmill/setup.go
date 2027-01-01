@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Sergionius/diffmill/internal/adapters/git"
+	"github.com/Sergionius/diffmill/internal/adapters/storage"
 	"github.com/Sergionius/diffmill/internal/cli"
 	"github.com/Sergionius/diffmill/internal/config"
 )
@@ -84,6 +85,11 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 	}
 	if project == nil {
 		return setupFailure("configuration_missing", "run diffmill init and configure the project")
+	}
+	if effective.AutoSavePlan {
+		if err := storage.ValidatePlanDestination(ctx, root); err != nil {
+			return setupFailure("plan_destination_invalid", "ignore /docs/plans/ in .git/info/exclude and move any symlinks or files blocking docs or docs/plans, or disable auto_save_plan")
+		}
 	}
 	_, err = (git.Workspace{}).ReadOnlyBaseline(ctx, root)
 	if err != nil {

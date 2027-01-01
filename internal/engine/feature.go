@@ -107,7 +107,11 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			}
 		}
 		if !state.req.Policy.CanFix(state.fixes) {
-			return Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix limit reached"}
+			result := Result{State: domain.Rejected, Diff: comparison.Diff, Reason: "fix limit reached"}
+			if len(reason.Findings) > 0 {
+				result.Review = &domain.Review{Verdict: domain.RequestChanges, Findings: reason.Findings}
+			}
+			return result
 		}
 		if result, done := state.fixAttempt(ctx, comparison, state.expected, reason); done {
 			return result
@@ -200,6 +204,7 @@ func Run(ctx context.Context, req RunRequest, deps Dependencies) (result Result)
 			return state.finalizeResult(ctx, expected, comparison, reviewChecks, review)
 		}
 		if !state.req.Policy.CanFix(state.fixes) {
+			// The terminal checkpoint must retain the reviewer's findings.
 			return Result{State: domain.Rejected, Diff: comparison.Diff, Review: &review, Reason: "fix limit reached"}
 		}
 		if result, done := state.fixAttempt(ctx, comparison, expected, &FixContext{Findings: append([]string(nil), review.Findings...)}); done {
@@ -1119,17 +1124,18 @@ func terminalError(ctx context.Context, err error, fallback string) Result {
 		err = ctxErr
 	}
 	if errors.Is(err, context.Canceled) {
-		return Result{State: domain.Interrupted, Reason: "context canceled"}
+		return Result{State: domain.Interrupted, Reason: "context canceled", ErrorCategory: "canceled"}
 	}
 	switch {
 	case errors.Is(err, ErrInactivityTimeout):
-		return Result{State: domain.Failed, Reason: "inactivity timeout"}
+		return Result{State: domain.Failed, Reason: "inactivity timeout", ErrorCategory: "inactivity_timeout"}
 	case errors.Is(err, ErrActiveToolTimeout):
-		return Result{State: domain.Failed, Reason: "active tool timeout"}
+		return Result{State: domain.Failed, Reason: "active tool timeout", ErrorCategory: "active_tool_timeout"}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrCallTimeout):
-		return Result{State: domain.Failed, Reason: "timeout"}
+		return Result{State: domain.Failed, Reason: "timeout", ErrorCategory: "call_timeout"}
 	}
-	return Result{State: domain.Failed, Reason: safeFailure(err, fallback)}
+	reason := safeFailure(err, fallback)
+	return Result{State: domain.Failed, Reason: reason, ErrorCategory: failureCategory(err, reason)}
 }
 
 func contextResult(ctx context.Context) (Result, bool) {

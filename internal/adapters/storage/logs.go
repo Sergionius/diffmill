@@ -80,11 +80,33 @@ func (s *SQLiteStore) appendEventFile(event Event) error {
 }
 
 func (s *SQLiteStore) Events(ctx context.Context, runID engine.RunID, attempt *engine.LogicalAttempt) ([]engine.HistoryEvent, error) {
+	return s.events(ctx, runID, attempt, 0)
+}
+
+// WatchReady keeps idle waits cheap: no deserialization of checkpoints or
+// history until there is something new or the worker releases its lock.
+func (s *SQLiteStore) WatchReady(ctx context.Context, id engine.RunID, after int64) (bool, error) {
+	owner, err := activeRun(s.layout.WorkspaceLock)
+	if err != nil || owner != id {
+		return true, err
+	}
+	var ready bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE run_id=? AND event_id>?)`, id, after).Scan(&ready)
+	return ready, err
+}
+
+// EventsAfter uses the durable SQLite event ID, not the attempt number or a
+// timestamp. IDs need not be consecutive for a single run.
+func (s *SQLiteStore) EventsAfter(ctx context.Context, runID engine.RunID, after int64) ([]engine.HistoryEvent, error) {
+	return s.events(ctx, runID, nil, after)
+}
+
+func (s *SQLiteStore) events(ctx context.Context, runID engine.RunID, attempt *engine.LogicalAttempt, after int64) ([]engine.HistoryEvent, error) {
 	if !validRunID(runID) {
 		return nil, fmt.Errorf("invalid run ID")
 	}
-	query := `SELECT e.event_id, e.attempt, e.invocation_id, e.kind, s.kind, e.stage_status, e.outcome, e.check_index, e.exit_code, e.verdict, e.error_category, e.occurred_at, e.snapshot_id, e.message FROM events e JOIN stages s ON s.run_id = e.run_id AND s.invocation_id = e.invocation_id WHERE e.run_id = ?`
-	args := []any{string(runID)}
+	query := `SELECT e.event_id, e.attempt, e.invocation_id, e.kind, s.kind, e.stage_status, e.outcome, e.check_index, e.exit_code, e.verdict, e.error_category, e.occurred_at, e.snapshot_id, e.message FROM events e JOIN stages s ON s.run_id = e.run_id AND s.invocation_id = e.invocation_id WHERE e.run_id = ? AND e.event_id > ?`
+	args := []any{string(runID), after}
 	if attempt != nil {
 		query += " AND e.attempt = ?"
 		args = append(args, int(*attempt))

@@ -346,9 +346,10 @@ type StageStart struct {
 }
 
 type StageResult struct {
-	Status     InvocationStatus `json:"status"`
-	Outcome    WorkflowOutcome  `json:"outcome"`
-	Checkpoint Checkpoint       `json:"checkpoint"`
+	ErrorCategory string           `json:"error_category,omitempty"`
+	Status        InvocationStatus `json:"status"`
+	Outcome       WorkflowOutcome  `json:"outcome"`
+	Checkpoint    Checkpoint       `json:"checkpoint"`
 	// Evidence is persisted in the same transaction as the stage completion.
 	// It is omitted from public checkpoint JSON and is consumed only by the
 	// storage adapter.

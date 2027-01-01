@@ -21,6 +21,7 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 	}
 	var current engine.LogicalAttempt
 	var lastID int64
+	lastApproved := -1
 	for first := true; ; first = false {
 		// Check ownership before reading events so a just-finished run gets one final drain.
 		d, err := deps.History.LoadRunDetails(ctx, options.RunID)
@@ -65,8 +66,8 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 			if event.Verdict != "" {
 				fmt.Fprintf(out, " verdict=%s", event.Verdict)
 			}
-			if event.ErrorCategory != "" {
-				fmt.Fprintf(out, " error=%s", event.ErrorCategory)
+			if category := engine.SafeErrorCategory(event.ErrorCategory); category != "" {
+				fmt.Fprintf(out, " error=%s", category)
 			}
 			if event.Mode != "" {
 				fmt.Fprintf(out, " mode=%s", event.Mode)
@@ -77,6 +78,10 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 			}
 			fmt.Fprintln(out)
 		}
+		if options.Command == "watch" && len(d.Checkpoint.Tasks) > 0 && lastApproved != d.Checkpoint.TaskIndex {
+			lastApproved = d.Checkpoint.TaskIndex
+			fmt.Fprintf(out, "tasks approved: %d/%d\n", lastApproved, len(d.Checkpoint.Tasks))
+		}
 		if !options.Follow || !d.Active {
 			if len(events) == 0 && options.Attempt > 0 {
 				fmt.Fprintln(out, "state: failed\nreason: attempt not found")
@@ -85,6 +90,9 @@ func runLogs(ctx context.Context, options Options, out io.Writer, deps Dependenc
 			if options.Follow {
 				fmt.Fprintln(out, "state:", statusState(d))
 				fmt.Fprint(out, publicationText(d.Publication))
+				if n := len(finalFindings(d)); n > 0 {
+					fmt.Fprintf(out, "findings: %d (private: diffmill findings %s)\n", n, d.RunID)
+				}
 			} else if len(events) == 0 {
 				fmt.Fprintln(out, "no events found")
 			}
