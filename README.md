@@ -37,18 +37,19 @@ Ensure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when unset) is on your `PATH
 
 ## Quick start
 
+**Only run Diffmill in repositories you trust.** Diffmill applies `diffmill.yaml` without prompting. Review the current branch, commands and provider settings first. Agents, checks, processors and Git hooks run with your permissions. `--isolated` separates Git edits, not processes, network access or credentials. Use a sandbox for untrusted code.
+
 1. Install Git and authenticate your chosen provider CLIs. Run `diffmill doctor` to check executable discovery. Start in a clean Git repository with at least one commit.
 2. Run `diffmill init --detect`. Set all three models in [global configuration](#global-configuration) or copy the `agents` block into `diffmill.yaml`. Review the detected checks or add your own. Run `diffmill config validate`.
-3. Choose how to store the new file. **An untracked `diffmill.yaml` blocks trust.** Commit it for the team, or keep it local by running the following from the repository root:
+3. Choose how to store the new file. An untracked `diffmill.yaml` makes the worktree dirty. Commit it for the team, or keep it local by running the following from the repository root:
 
    ```sh
    printf '\n/diffmill.yaml\n' >> "$(git rev-parse --git-path info/exclude)"
    ```
 
-4. Confirm `git status --short` is empty. Review the trust prompt yourself, then run a small task:
+4. Confirm `git status --short` is empty. Check readiness and run a small task:
 
    ```sh
-   diffmill trust
    diffmill preflight --json
    diffmill run feature "Validate email addresses"
    ```
@@ -83,12 +84,9 @@ cd "$WORKTREE_PATH"  # use the exact worktree_path returned by Diffmill
 diffmill status RUN_ID
 ```
 
-The new worktree is retained in a private temporary directory. Save the changes you want before the OS removes temporary files. Diffmill does not merge them. Only an untracked `diffmill.yaml` ignored in both roots is copied; other local edits and untracked files stay behind. Trust is never copied. If trust is required,
-enter the reported worktree, run `diffmill trust` interactively, then retry
-there without `--isolated` (use an absolute task-file path when needed).
+The new worktree is retained in a private temporary directory. Save the changes you want before the OS removes temporary files. Diffmill does not merge them. Only an untracked `diffmill.yaml` ignored in both roots is copied; other local edits and untracked files stay behind. The worktree configuration applies automatically.
 
-
-`diffmill init` finds the Git root and creates only `<git-root>/diffmill.yaml`; `diffmill init --detect` may add one conservative `make check` or `go test ./...` step. It never overwrites an existing file, creates runtime storage, invokes a provider, changes the Git index, or establishes trust. Configure all three models and add only checks appropriate for the project. On first use, Diffmill displays the configuration and asks for explicit trust in an interactive terminal.
+`diffmill init` finds the Git root and creates only `<git-root>/diffmill.yaml`; `diffmill init --detect` may add one conservative `make check` or `go test ./...` step. It never overwrites an existing file, creates runtime storage, invokes a provider, or changes the Git index. Configure all three models and add only checks appropriate for the project.
 
 ## Configuration
 
@@ -103,6 +101,7 @@ It may contain partial role settings, for example:
 
 ```yaml
 version: 1
+allow_auto_push: false
 agents:
   planner:
     engine: pi
@@ -115,7 +114,7 @@ agents:
     model: claude-opus-4-6
 ```
 
-The global file contains only role engines, models, and optional Pi thinking effort. It cannot contain workflows, checks, secrets, credentials, environment variables, or arbitrary process options. It is not created automatically.
+The global file contains role engines, models, optional Pi thinking effort and the optional `allow_auto_push` permission. It cannot contain workflows, checks, secrets, credentials, environment variables, or arbitrary process options. It is not created automatically.
 
 Pi roles accept `effort: off|minimal|low|medium|high|xhigh|max` via `--thinking`. Omission leaves the Pi default unchanged. Use `--planner-effort`, `--developer-effort` or `--reviewer-effort` on `run feature` to override a level. The effective levels are saved for resume. Other providers reject effort.
 
@@ -153,11 +152,11 @@ workflows:
     auto_push: false
 ```
 
-Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first and confirm trust after changing the config. Export refuses symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
+Set `workflows.feature.auto_save_plan: true` to also save a private Markdown copy under `docs/plans/YYYY-MM-DD-<run-id>.md` before implementation. This defaults to off. Ignore `/docs/plans/` in Git first. Export refuses symlinked directories and non-ignored destinations. Plans can contain sensitive project details. The Markdown file is for reading only; editing it does not change the workflow or resume data.
 
 ### Automatic commits and pushes
 
-Both Git options default to `false`. Review changes to `diffmill.yaml` and run `diffmill trust` again after enabling them.
+Both Git options default to `false`. The built-in push also needs top-level `allow_auto_push: true` in the **global** file. This permission applies to all projects that request it. Without it, automatic commits stay local. `config show` and `preflight` report effective settings. Resume rechecks this permission. It does not restrict commands run by agents or scripts.
 
 - `auto_commit: true` commits only after a durable `accepted` decision. `accepted_with_baseline`, `unverified`, rejected and interrupted workflows do not qualify. Diffmill rechecks the workspace and commits the reviewed snapshot with normal Git hooks. The message uses changed filenames and the run ID, not the private task text. Configure your Git author first.
 - `auto_push: true` also requires `auto_commit: true`, a checked-out branch, and one configured upstream push URL. This excludes detached HEAD worktrees (`--isolated`). The target is checked again before pushing the verified commit ID, without force or automatic tag pushes. As with ordinary Git pushes, earlier unpushed ancestors will also be published. Configure noninteractive authentication separately.
@@ -171,10 +170,10 @@ Effective settings are resolved in this order, from lowest to highest priority:
 
 1. Diffmill defaults for providers, budget, and timeout (never models);
 2. the optional global file;
-3. the trusted project file;
+3. the project file;
 4. explicit arguments for this invocation.
 
-Roles resolve independently. A higher-priority model replaces the lower-priority model. Selecting the same provider without a new model preserves its compatible lower-priority model; selecting a different provider clears the old model and requires a new compatible model. A model flag belongs to the provider resolved for that role at that level. All three roles must have a non-empty model before the first agent is called. CLI overrides do not change YAML or bypass project trust.
+Roles resolve independently. A higher-priority model replaces the lower-priority model. Selecting the same provider without a new model preserves its compatible lower-priority model; selecting a different provider clears the old model and requires a new compatible model. A model flag belongs to the provider resolved for that role at that level. All three roles must have a non-empty model before the first agent is called. CLI overrides do not change YAML.
 
 For example, the same CLI can use different models for planner and developer:
 
@@ -210,16 +209,6 @@ diffmill run feature "Add a smoke test" \
 
 With the project example above, the effective order is `go vet ./...`, `go test ./...`, then `go test -race ./...`. After a fix, the complete effective list starts again at its first command. Check argv is preserved and executed from the Git root without shell expansion, pipes, redirection, globbing, or command substitution. Checks run with the current user's permissions.
 
-## Trust and non-interactive use
-
-Project trust is approval for one canonical Git root and the SHA-256 of the exact `diffmill.yaml` bytes. Comments and whitespace changes therefore require new approval; another repository root never inherits trust. Trust records are private files under `os.UserConfigDir()/diffmill/trust/`, outside the repository, and contain no YAML or check commands.
-
-The first interactive run shows the project path, config path, hash, resolved roles and models, limits, and safely quoted project commands. Empty input, `N`, EOF, cancellation, a non-TTY, or a changed file after the prompt refuses trust. The displayed commands are not sandboxed: trust is not a security boundary and does not protect against arbitrary code in selected agents or checks. Review the file and commands before confirming.
-
-Pi, Orca, CI, and other non-interactive callers must not wait for a prompt. If the file is new or changed, the run fails with an instruction to review `diffmill.yaml`, confirm it from an interactive terminal, and retry the original command. There is no `--yes`, `--trust-all`, or environment-variable bypass.
-
-To remove one trust record, determine the canonical repository root and SHA-256 the root path as UTF-8. The record is the hexadecimal SHA-256 of that root plus `.json` under `os.UserConfigDir()/diffmill/trust/`; remove only that file. This affects trust only, not the project YAML or run history.
-
 ## Run history and recovery
 
 Every production run gets a Run ID and is stored under `.diffmill/`. After planning, read the private plan with `jq -r .plan .diffmill/runs/RUN_ID/plan.json`. By default Diffmill leaves changes in the working tree for review. Automatic commits and pushes require explicit project settings. Runs record the effective providers, models, fix budget, timeout, configuration version, project file hash and check fingerprints. Treat task text, diffs and diagnostic artifacts as private.
@@ -230,7 +219,7 @@ To resume an unfinished run, repeat only the original additional CLI checks, in 
 diffmill resume <run-id> --check 'go test ./...'
 ```
 
-Project checks are restored from the unchanged, trusted project file. The saved models, providers, timeout, and budget are used even if global settings changed later. A changed, removed, or newly appearing project file refuses recovery, regardless of new trust. A changed, reordered, or additional CLI check list is refused. `--continue-partial` remains an explicit acknowledgement for an unfinished writing stage and does not bypass recovery checks.
+Project checks are restored from the unchanged project file. The saved models, providers, timeout, and budget are used even if global settings changed later. A changed, removed, or newly appearing project file refuses recovery. A changed, reordered, or additional CLI check list is refused. `--continue-partial` remains an explicit acknowledgement for an unfinished writing stage and does not bypass recovery checks.
 
 Legacy runs without saved model settings remain readable in `status` and `logs`, but they have no saved models and cannot be resumed. Start a new run with explicit models. History is not migrated by inventing model names.
 
@@ -256,7 +245,7 @@ diffmill skill status
 
 Homebrew upgrades update the skill through a stable `opt` link. For GitHub Releases, keep `skills/` beside the executable and unpack upgrades into the same location. `diffmill skill uninstall` removes only the link pointing to this installation. Neither command replaces or deletes a different link, file, or directory. With `go install`, a standalone binary, or a different client directory, link or copy [skills/diffmill](skills/diffmill/SKILL.md) manually.
 
-Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first; only the human approves project trust. Use an installed binary or `./bin/diffmill` after `make build`.
+Ask the agent to “implement this through Diffmill”. The agent should read the configuration and run `preflight --json` first. Use an installed binary or `./bin/diffmill` after `make build`.
 
 These are alternative invocations, not a script to run multiple times:
 
@@ -296,7 +285,7 @@ diffmill logs <run-id> [--attempt N]
 diffmill resume <run-id> [--continue-partial] [--check 'command [args...]']...
 ```
 
-Run `diffmill --help` for the same supported syntax. Setup inspection is read-only and never creates `.diffmill/`, runs project commands, or prompts: `diffmill config show`, `diffmill config validate`, and `diffmill preflight` support `--json` (schema version 1). `diffmill schema` prints the standalone project JSON Schema. `diffmill init --detect` writes one conservative `make check` or `go test ./...` step when a reliable match exists; it never executes the suggestion. Use `diffmill trust` explicitly from an interactive terminal to approve the exact project, configuration, and processor source tree; JSON and noninteractive callers cannot approve trust. `doctor` reports the version and executable availability, not provider authentication. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
+Run `diffmill --help` for the same supported syntax. Setup inspection is read-only and never creates `.diffmill/`, runs project commands, or prompts: `diffmill config show`, `diffmill config validate`, and `diffmill preflight` support `--json` (schema version 1). `diffmill schema` prints the standalone project JSON Schema. `diffmill init --detect` writes one conservative `make check` or `go test ./...` step when a reliable match exists; it never executes the suggestion. `doctor` reports the version and executable availability, not provider authentication. Exit codes are `0` for accepted, `1` for rejected or failed, `2` for CLI usage errors, `3` for unverified, and `130` for interruption.
 
 ## Evidence-based acceptance
 
@@ -358,9 +347,9 @@ Every actually checked item must be listed. New executed items are allowed, but 
 
 If all required checks pass and review approves, no remaining baseline issues yields `accepted`. If at least one confirmed baseline issue remains, the result is `accepted_with_baseline` with exit code 0. This is not ordinary `accepted`: it explicitly records that the run was accepted without introducing new errors, while known baseline failures remain. It requires a non-empty diff, current snapshot, complete evidence, intact Git state, successful strict checks, no new issues or lost items, and independent approval.
 
-### Trust, recovery, and guarantees
+### Processor security and recovery
 
-A project with processors requires trust for the processor commands and the source Git tree as well as the canonical project YAML. Changing that source tree can require confirmation again. Processors receive the complete check stdout and stderr, so treat them as trusted executable code; Diffmill does not sandbox malicious code or prove mathematical equivalence of program behavior. The mechanism proves no new structured errors only within the completeness and correctness of the supplied contract. It does not validate that a project processor is honest.
+Processors receive the complete check stdout and stderr, so treat them as trusted executable code; Diffmill does not sandbox malicious code or prove mathematical equivalence of program behavior. The mechanism proves no new structured errors only within the completeness and correctness of the supplied contract. It does not validate that a project processor is honest.
 
 `status` and `logs` expose only safe categories, indices, exit codes, classifications, and counts—not raw reports, argv, stdout/stderr, item names, or secrets. `resume` verifies the saved configuration, source tree, evidence version, digests, snapshot links, and confirmed operation history. If a report is damaged, a processor fails, or source evidence is missing, the run fails safely and does not spend fix budget or silently form a new baseline. The same rules apply after `resume`.
 
@@ -378,7 +367,7 @@ The `accepted_with_baseline` state is also preserved by `status` and `logs`; `re
 
 ## Architecture and limits
 
-The Engine does not read YAML, user files, environment variables, or provider settings. The composition root loads and validates configuration, checks trust, resolves settings, and supplies ready dependencies. Adapters translate the selected model into their provider protocol. SQLite stores effective run configuration but is not the source of project trust.
+The Engine does not read YAML, user files, environment variables, or provider settings. The composition root loads and validates configuration, resolves settings, and supplies ready dependencies. Adapters translate the selected model into their provider protocol. SQLite stores effective run configuration for recovery.
 
 Worktrees isolate edits, not permissions. Agents and checks still run with your user permissions. Diffmill does not merge, roll back files or manage credentials. Commit and push are opt-in.
 

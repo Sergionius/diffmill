@@ -11,7 +11,7 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
-// EnablePlanExport is called only after project trust has been verified.
+// EnablePlanExport is called when the project requests a private plan copy.
 func (s *SQLiteStore) EnablePlanExport(ctx context.Context) error {
 	if err := s.checkPlanDestination(ctx, "docs/plans/"); err != nil {
 		return err

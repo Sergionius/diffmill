@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/Sergionius/diffmill/internal/config"
 )
 
 const integrationProjectYAML = `version: 1
@@ -28,17 +26,12 @@ workflows:
     step_timeout: 15m
 `
 
-func installProjectConfig(t *testing.T, root, contents string) config.Snapshot {
+func installProjectConfig(t *testing.T, root, contents string) {
 	t.Helper()
 	path := filepath.Join(root, "diffmill.yaml")
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := config.ReadSnapshot(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snapshot
 }
 
 func commitProjectConfig(t *testing.T, root string) {
@@ -52,21 +45,6 @@ func commitProjectConfig(t *testing.T, root string) {
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v: %s", err, out)
-	}
-}
-
-func trustSnapshot(t *testing.T, root string, snapshot config.Snapshot) {
-	t.Helper()
-	userDir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.NewPaths(userDir, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := config.NewTrustStore(paths.TrustDir()).Save(root, snapshot.Hash()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -98,7 +76,7 @@ func TestConfigDiagnosticsAreActionableAndRedacted(t *testing.T) {
 	}
 }
 
-func TestM4InitConfigureTrustAndReuse(t *testing.T) {
+func TestM4InitConfigureAndReuse(t *testing.T) {
 	if isolated(t) {
 		return
 	}
@@ -114,17 +92,13 @@ func TestM4InitConfigureTrustAndReuse(t *testing.T) {
 	if code != 0 || !strings.Contains(out, filepath.Join(dir, "diffmill.yaml")) {
 		t.Fatalf("init code=%d output=%q", code, out)
 	}
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
+	installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	code, out, stderr := runInDirectory(t, dir, "run", "feature", "configured")
 	if code != 0 || !strings.Contains(out, "state: accepted") {
 		t.Fatalf("run code=%d out=%q stderr=%q", code, out, stderr)
-	}
-	if strings.Contains(out, "Project configuration is not trusted") {
-		t.Fatal("trusted run unexpectedly prompted")
 	}
 	firstCalls := string(mustProductionRead(t, log))
 	reset := exec.Command("git", "checkout", "--", "greeting.txt")
@@ -133,7 +107,7 @@ func TestM4InitConfigureTrustAndReuse(t *testing.T) {
 		t.Fatalf("reset fixture output: %s: %v", output, err)
 	}
 	code, out, stderr = runInDirectory(t, dir, "run", "feature", "again")
-	if code != 0 || !strings.Contains(out, "state: accepted") || strings.Contains(out, "Project configuration is not trusted") {
+	if code != 0 || !strings.Contains(out, "state: accepted") {
 		t.Fatalf("repeat code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	if len(string(mustProductionRead(t, log))) <= len(firstCalls) {
@@ -162,26 +136,18 @@ func TestM4NoProjectUsesGlobalOrCLIModels(t *testing.T) {
 	}
 }
 
-func TestM4ProjectTrustAndOverridesAreResolvedBeforeProviders(t *testing.T) {
+func TestM4ProjectOverridesAreResolvedBeforeProviders(t *testing.T) {
 	if isolated(t) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
+	installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)
-	bin, log := newProviderDoubles(t, "accept")
+	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
-	code, out, _ := runInDirectory(t, dir, "run", "feature", "blocked", "--planner-model", "test/override", "--developer-model", "test/override", "--reviewer-model", "test/override")
-	if code != 1 || !strings.Contains(out, "project configuration is not trusted") {
-		t.Fatalf("code=%d out=%q", code, out)
-	}
-	if _, err := os.Stat(log); !os.IsNotExist(err) {
-		t.Fatalf("provider/check executed before trust: stat=%v", err)
-	}
-	trustSnapshot(t, dir, snapshot)
-	code, out, _ = runInDirectory(t, dir, "run", "feature", "overridden", "--planner-model", "test/override", "--developer-model", "test/override", "--reviewer-model", "test/override")
+	code, out, _ := runInDirectory(t, dir, "run", "feature", "overridden", "--planner-model", "test/override", "--developer-model", "test/override", "--reviewer-model", "test/override")
 	if code != 0 || !strings.Contains(out, "state: accepted") {
-		t.Fatalf("trusted override code=%d out=%q", code, out)
+		t.Fatalf("override code=%d out=%q", code, out)
 	}
 }
 
@@ -209,9 +175,8 @@ func TestM4ProjectChecksPrecedeCLIChecks(t *testing.T) {
 	}
 	dir := newProductionRepository(t)
 	project := strings.Replace(integrationProjectYAML, "[fake-check, project]", "[fake-check, project]", 1)
-	snapshot := installProjectConfig(t, dir, project)
+	installProjectConfig(t, dir, project)
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, log := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	code, out, _ := runInDirectory(t, dir, "run", "feature", "checks", "--check", "fake-check cli")

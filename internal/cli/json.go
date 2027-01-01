@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"strings"
 
@@ -94,12 +93,6 @@ func safeJSONReason(reason string) string {
 	}
 	return safeReason(reason)
 }
-func isolationNextAction(err error, path string) string {
-	if path != "" && errors.Is(err, ErrProjectConfigNotTrusted) {
-		return "enter the worktree, review diffmill.yaml, run diffmill trust interactively, then retry without --isolated"
-	}
-	return ""
-}
 
 func jsonErrorCode(err error) string {
 	if err == nil {
@@ -107,8 +100,6 @@ func jsonErrorCode(err error) string {
 	}
 	s := safeReason(err.Error())
 	switch {
-	case errors.Is(err, ErrProjectConfigNotTrusted), strings.Contains(s, "not trusted"):
-		return "trust_required"
 	case strings.Contains(s, "invalid run ID"):
 		return "invalid_run_id"
 	case strings.Contains(s, "history"):

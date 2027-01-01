@@ -23,9 +23,8 @@ func TestAutoSavePlan(t *testing.T) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML+"    auto_save_plan: true\n")
+	installProjectConfig(t, dir, integrationProjectYAML+"    auto_save_plan: true\n")
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	if code, out, stderr := runInDirectory(t, dir, "run", "feature", "change greeting"); code == 0 || !strings.Contains(out+stderr, "auto_save_plan") {

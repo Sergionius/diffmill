@@ -39,7 +39,6 @@ func NewPaths(userConfigDir, projectRoot string) (Paths, error) {
 
 func (p Paths) GlobalFile() string  { return filepath.Join(p.UserConfigDir, "config.yaml") }
 func (p Paths) ProjectFile() string { return filepath.Join(p.ProjectRoot, "diffmill.yaml") }
-func (p Paths) TrustDir() string    { return filepath.Join(p.UserConfigDir, "trust") }
 
 // CanonicalRoot matches the repository identity used by git.Workspace.Root.
 func CanonicalRoot(root string) (string, error) {

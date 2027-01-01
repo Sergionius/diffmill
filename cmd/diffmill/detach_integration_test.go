@@ -27,6 +27,8 @@ func TestDetachedCompiledLifecycleFromSubdirectory(t *testing.T) {
 		t.Fatalf("build: %v: %s", err, out)
 	}
 	dir := newProductionRepository(t)
+	installProjectConfig(t, dir, integrationProjectYAML)
+	commitProjectConfig(t, dir)
 	providers, log := newProviderDoubles(t, "accept")
 	withPath(t, providers)
 	marker := log + ".checking"
@@ -90,4 +92,14 @@ fi
 	call(dir, 0, "logs", id, "--tail", "2")
 	call(dir, 0, "history")
 	call(dir, 0, "recover", id)
+
+	// A fresh worktree must also run the committed checks without a TTY.
+	t.Setenv("TMPDIR", t.TempDir())
+	fresh := call(dir, 0, "run", "feature", "--task-file", "-", "--detach", "--isolated")
+	if fresh.WorktreePath == "" || fresh.RunID == "" {
+		t.Fatal(fresh)
+	}
+	if r := call(fresh.WorktreePath, 0, "status", fresh.RunID, "--wait", "--timeout", "15s"); r.State != "accepted" {
+		t.Fatal(r)
+	}
 }

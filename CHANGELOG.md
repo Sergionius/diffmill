@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — 2027-01-01
+
+- **Breaking:** Diffmill applies `diffmill.yaml` without confirmation, including in detached and isolated runs. Review repositories before running them. Checks, processors and agents run with your permissions; a worktree is not a sandbox.
+- Removed `diffmill trust`, the `trusted` response field and the `trust_required` and `trust_requires_interactive` errors. Existing records are ignored. Remove approval steps from automation and update installed skills.
+- **Push migration:** built-in automatic pushes now require top-level `allow_auto_push: true` in the global config in addition to project `auto_commit: true` and `auto_push: true`. Otherwise commits stay local. Resume still checks the exact project configuration and processor baseline.
+
 ## 0.2.0 — 2027-01-01
 
 - Install the bundled agent skill for your user with `diffmill skill install`, inspect its source with `diffmill skill status`, and remove the link with `diffmill skill uninstall`.

@@ -23,7 +23,7 @@ func TestProductionInitDetectWritesValidatedCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := runInDirectory(t, dir, "init", "--detect")
-	if code != 0 || errOut != "" || !strings.Contains(out, ".git/info/exclude") || !strings.Contains(out, "diffmill trust") {
+	if code != 0 || errOut != "" || !strings.Contains(out, ".git/info/exclude") || !strings.Contains(out, "diffmill preflight") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "diffmill.yaml"))
@@ -42,7 +42,7 @@ func TestProductionInitDetectWritesValidatedCheck(t *testing.T) {
 	}
 }
 
-func TestInitLocalConfigDoesNotBypassTrust(t *testing.T) {
+func TestInitLocalConfigRequiresCleanTree(t *testing.T) {
 	if isolated(t) {
 		return
 	}
@@ -61,61 +61,30 @@ func TestInitLocalConfigDoesNotBypassTrust(t *testing.T) {
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	code, out, _ = runInDirectory(t, dir, "preflight", "--json")
-	if code != 1 || !strings.Contains(out, "trust_required") {
+	if code != 0 || !strings.Contains(out, `"ok":true`) {
 		t.Fatal(code, out)
 	}
 }
 
-func TestProductionTrustPipedYesStillRefusesNonTTY(t *testing.T) {
-	if isolated(t) {
-		return
-	}
-	dir := newProductionRepository(t)
-	installProjectConfig(t, dir, integrationProjectYAML)
-	commitProjectConfig(t, dir)
-	old := os.Stdin
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := write.WriteString("y\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = write.Close()
-	os.Stdin = read
-	t.Cleanup(func() { _ = read.Close(); os.Stdin = old })
-	code, out, errOut := runInDirectory(t, dir, "trust")
-	if code != 1 || errOut != "" || strings.Contains(out, "trust recorded") {
-		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
-	}
-	if strings.Contains(out, "Source tree") || strings.Contains(out, "Trust this configuration") {
-		t.Fatalf("non-TTY prompt leaked: %q", out)
-	}
-}
-
-func TestProductionPreflightJSONRefusesWithoutPrompt(t *testing.T) {
+func TestProductionPreflightJSONWithoutPrompt(t *testing.T) {
 	if isolated(t) {
 		return
 	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "fail")
 	withPath(t, bin)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
+	installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)
-	_ = snapshot
 	code, out, errOut := runInDirectory(t, dir, "preflight", "--json")
-	if code != 1 || errOut != "" {
+	if code != 0 || errOut != "" {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
 	}
 	var envelope map[string]any
 	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
 		t.Fatalf("not one JSON envelope: %q: %v", out, err)
 	}
-	if envelope["error_code"] != "trust_required" {
+	if envelope["ok"] != true || strings.Contains(out, `"trusted"`) {
 		t.Fatalf("envelope=%v", envelope)
-	}
-	if strings.Contains(out, "Trust project") || strings.Contains(out, "[y/N]") {
-		t.Fatalf("prompt leaked into JSON: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".diffmill")); !os.IsNotExist(err) {
 		t.Fatalf("preflight created runtime storage: %v", err)
@@ -154,38 +123,19 @@ workflows:
       - agent: reviewer
 `
 
-func TestProductionPreflightBindsExactProcessorTree(t *testing.T) {
+func TestProductionPreflightAllowsNewProcessorTree(t *testing.T) {
 	if isolated(t) {
 		return
 	}
 	dir := newProductionRepository(t)
 	bin, _ := newProviderDoubles(t, "fail")
 	withPath(t, bin)
-	snapshot := installProjectConfig(t, dir, processorSetupYAML)
+	installProjectConfig(t, dir, processorSetupYAML)
 	commitProjectConfig(t, dir)
 	tree := gitTreeForSetupTest(t, dir)
-	userDir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.NewPaths(userDir, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := config.NewTrustStore(paths.TrustDir())
-	if err := store.SaveWithSourceTree(dir, snapshot.Hash(), tree); err != nil {
-		t.Fatal(err)
-	}
 	code, out, errOut := runInDirectory(t, dir, "preflight", "--json")
-	if code != 0 || errOut != "" || !strings.Contains(out, `"trusted":true`) || !strings.Contains(out, `"model":"test/planner"`) || !strings.Contains(out, `"effort":"high"`) {
-		t.Fatalf("exact approval code=%d out=%q err=%q", code, out, errOut)
-	}
-	if err := store.SaveWithSourceTree(dir, snapshot.Hash(), "stale-tree"); err != nil {
-		t.Fatal(err)
-	}
-	code, out, _ = runInDirectory(t, dir, "preflight", "--json")
-	if code != 1 || !strings.Contains(out, `"error_code":"trust_required"`) {
-		t.Fatalf("stale approval: %d %q", code, out)
+	if code != 0 || errOut != "" || !strings.Contains(out, `"model":"test/planner"`) || !strings.Contains(out, `"effort":"high"`) {
+		t.Fatalf("initial preflight code=%d out=%q err=%q", code, out, errOut)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -204,11 +154,8 @@ func TestProductionPreflightBindsExactProcessorTree(t *testing.T) {
 	if newTree == tree {
 		t.Fatal("committed source tree did not change")
 	}
-	if err := store.SaveWithSourceTree(dir, snapshot.Hash(), tree); err != nil {
-		t.Fatal(err)
-	}
 	code, out, _ = runInDirectory(t, dir, "preflight", "--json")
-	if code != 1 || !strings.Contains(out, `"error_code":"trust_required"`) {
+	if code != 0 || !strings.Contains(out, `"ok":true`) {
 		t.Fatalf("changed source: %d %q", code, out)
 	}
 }

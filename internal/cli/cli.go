@@ -113,12 +113,9 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 			code := "invalid_task"
 			if IsIsolationError(prepareErr) || path != "" {
 				exit, code = 1, "isolation_failed"
-				if jsonErrorCode(prepareErr) == "trust_required" {
-					code = "trust_required"
-				}
 			}
 			if options.JSON {
-				encodeJSON(out, JSONResponse{OK: false, ErrorCode: code, Reason: safeJSONReason(prepareErr.Error()), WorktreePath: path, NextAction: isolationNextAction(prepareErr, path), ExitCode: exit})
+				encodeJSON(out, JSONResponse{OK: false, ErrorCode: code, Reason: safeJSONReason(prepareErr.Error()), WorktreePath: path, ExitCode: exit})
 				return exit
 			}
 			fmt.Fprintln(errOut, prepareErr)
@@ -147,7 +144,7 @@ func runParsed(ctx context.Context, args []string, workdir, version string, out,
 	deps, cleanup, err := factory(ctx, workdir, options)
 	if err != nil {
 		if options.JSON {
-			encodeJSON(out, JSONResponse{OK: false, ErrorCode: jsonErrorCode(err), Reason: safeJSONReason(err.Error()), WorktreePath: worktreePath, NextAction: isolationNextAction(err, worktreePath), ExitCode: 1})
+			encodeJSON(out, JSONResponse{OK: false, ErrorCode: jsonErrorCode(err), Reason: safeJSONReason(err.Error()), WorktreePath: worktreePath, ExitCode: 1})
 			return 1
 		}
 		fmt.Fprintln(out, "state: failed")
@@ -224,7 +221,6 @@ Usage:
   diffmill config show [--json]
   diffmill config validate [--json]
   diffmill preflight [--json]
-  diffmill trust
   diffmill schema [--json]
   diffmill run feature <task> [--detach] [--isolated] [--quiet | --verbose | --json]
   diffmill run feature --task-file PATH|- [--detach] [--isolated] [--quiet | --verbose | --json]
@@ -244,7 +240,7 @@ Usage:
 
 Defaults: planner=pi, developer=pi, reviewer=claude; models must be configured
 in global/project YAML or explicitly with the role model flags.
-Configuration priority: defaults, global config, trusted project diffmill.yaml,
+Configuration priority: defaults, global config, project diffmill.yaml,
 then explicit run flags. Project checks precede repeated --check values. Add an
 optional processor: [program, arg...] to a project run step to enable strict,
 versioned evidence comparison for that check; checks without it remain strict.
@@ -257,7 +253,7 @@ are bounded to 1 MiB and must contain non-empty UTF-8 text.
 `
 
 func isSetupCommand(command string) bool {
-	return command == "schema" || command == "config show" || command == "config validate" || command == "preflight" || command == "trust" || command == "init"
+	return command == "schema" || command == "config show" || command == "config validate" || command == "preflight" || command == "init"
 }
 
 func hasJSONFlag(args []string) bool {

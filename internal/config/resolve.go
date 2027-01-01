@@ -127,7 +127,8 @@ func Resolve(in ResolveInput) (EffectiveConfig, error) {
 	if in.Project != nil {
 		f := in.Project.Workflows.Feature
 		out.AutoSavePlan = f.AutoSavePlan
-		out.AutoCommit, out.AutoPush = f.AutoCommit, f.AutoPush
+		out.AutoCommit = f.AutoCommit
+		out.AutoPush = f.AutoPush && in.Global != nil && in.Global.AllowAutoPush
 		if f.MaxFixes != nil {
 			out.MaxFixes = *f.MaxFixes
 		}

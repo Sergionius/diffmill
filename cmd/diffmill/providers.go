@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 
@@ -78,6 +77,14 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 			StepTimeout:         saved.StepTimeout,
 			ProcessorSourceTree: saved.ProcessorSourceTree,
 		}
+		// Resume keeps saved models but must honor a revoked push permission.
+		if project != nil && project.Document.Workflows.Feature.AutoPush {
+			global, err := loadGlobalConfiguration(userDir, root)
+			if err != nil {
+				return config.EffectiveConfig{}, nil, err
+			}
+			resolved.AutoPush = global != nil && global.AllowAutoPush
+		}
 	} else {
 		resolved, project, err = loadInspectionConfiguration(userDir, root, options)
 		if err != nil {
@@ -91,17 +98,6 @@ func loadRuntimeConfiguration(ctx context.Context, workdir string, options cli.O
 		}
 		resolved.ProcessorSourceTree = baseline.Index
 	}
-	if project != nil {
-		var trustIn *os.File = os.Stdin
-		var trustOut io.Writer = os.Stdout
-		if options.JSON {
-			trustIn = nil
-			trustOut = io.Discard
-		}
-		if err := ensureProjectTrust(ctx, project, trustIn, trustOut, trustDetailsForResolved(resolved, project)); err != nil {
-			return config.EffectiveConfig{}, nil, err
-		}
-	}
 	return resolved, project, nil
 }
 
@@ -112,20 +108,6 @@ func projectDocument(p *projectConfiguration) *config.ProjectConfig {
 	return &p.Document
 }
 
-func trustDetailsForResolved(e config.EffectiveConfig, p *projectConfiguration) cli.TrustDetails {
-	details := cli.TrustDetails{Project: p.Paths.ProjectRoot, Config: p.Snapshot.Path, Hash: p.Snapshot.Hash(), SourceTree: e.ProcessorSourceTree, Agents: []cli.TrustAgent{
-		{Role: "planner", Engine: string(e.Planner.Provider), Model: e.Planner.Model, Effort: e.Planner.Effort},
-		{Role: "developer", Engine: string(e.Developer.Provider), Model: e.Developer.Model, Effort: e.Developer.Effort},
-		{Role: "reviewer", Engine: string(e.Reviewer.Provider), Model: e.Reviewer.Model, Effort: e.Reviewer.Effort},
-	}, AutoCommit: p.Document.Workflows.Feature.AutoCommit, AutoPush: p.Document.Workflows.Feature.AutoPush, AutoSavePlan: p.Document.Workflows.Feature.AutoSavePlan, MaxFixes: e.MaxFixes, StepLimit: e.StepTimeout.String(), Checks: checkArgvsFromProject(p.Document)}
-	for _, step := range p.Document.Workflows.Feature.Steps {
-		if len(step.Run) > 0 {
-			details.CheckDetails = append(details.CheckDetails, cli.TrustCheck{Command: append([]string(nil), step.Run...), Processor: append([]string(nil), step.Processor...)})
-		}
-	}
-	return details
-}
-
 func projectHasProcessor(p config.ProjectConfig) bool {
 	for _, step := range p.Workflows.Feature.Steps {
 		if len(step.Processor) > 0 {
@@ -133,16 +115,6 @@ func projectHasProcessor(p config.ProjectConfig) bool {
 		}
 	}
 	return false
-}
-
-func checkArgvsFromProject(p config.ProjectConfig) [][]string {
-	var out [][]string
-	for _, s := range p.Workflows.Feature.Steps {
-		if len(s.Run) > 0 {
-			out = append(out, append([]string(nil), s.Run...))
-		}
-	}
-	return out
 }
 
 func productionRuntimeDependencies(ctx context.Context, workdir string, options cli.Options) (cli.Dependencies, func() error, error) {
@@ -174,7 +146,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 			return cli.Dependencies{}, nil, errors.New("resume requires an M4 run with saved models; start a new run")
 		}
 		// Implementation changes belong in the worktree. Verify the saved Git
-		// identity before using its processor source tree for project trust.
+		// identity before using its processor source tree.
 		if cfg.EvidenceEnabled {
 			if cfg.ProcessorSourceTree != baseline.Index {
 				_ = resources.close()
@@ -217,7 +189,7 @@ func productionRuntimeDependencies(ctx context.Context, workdir string, options 
 	}
 	deps := assembleProviderDependencies(providerOptions, paths, resources.store, &effective, resources.layout.ProcessorSources)
 	if project != nil && project.Document.Workflows.Feature.AutoCommit {
-		publisher, err := git.NewPublisher(ctx, resources.layout.Root, project.Document.Workflows.Feature.AutoPush)
+		publisher, err := git.NewPublisher(ctx, resources.layout.Root, effective.AutoPush)
 		if err != nil {
 			_ = resources.close()
 			return cli.Dependencies{}, nil, err

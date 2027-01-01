@@ -23,7 +23,6 @@ type setupSummary struct {
 	MaxFixes      int         `json:"max_fixes"`
 	CheckCount    int         `json:"check_count"`
 	ProviderCount int         `json:"provider_count,omitempty"`
-	Trusted       bool        `json:"trusted,omitempty"`
 }
 type setupRole struct {
 	Role   string `json:"role"`
@@ -86,34 +85,13 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 	if project == nil {
 		return setupFailure("configuration_missing", "run diffmill init and configure the project")
 	}
-	base, err := (git.Workspace{}).ReadOnlyBaseline(ctx, root)
+	_, err = (git.Workspace{}).ReadOnlyBaseline(ctx, root)
 	if err != nil {
 		return setupFailure("repository_not_ready", "check git status; commit diffmill.yaml or ignore an untracked /diffmill.yaml in .git/info/exclude; a clean working tree and an initial commit are required")
-	}
-	if projectHasProcessor(project.Document) {
-		effective.ProcessorSourceTree = base.Index
-	}
-	if o.Command == "trust" {
-		if o.JSON {
-			return setupFailure("trust_requires_interactive", "confirm trust from an interactive terminal")
-		}
-		f, ok := in.(*os.File)
-		if !ok {
-			return setupFailure("trust_requires_interactive", "confirm trust from an interactive terminal")
-		}
-		if err := ensureProjectTrust(ctx, project, f, out, trustDetailsForResolved(effective, project)); err != nil {
-			return setupFailure("trust_required", "review diffmill.yaml and confirm it from an interactive terminal")
-		}
-		s.Trusted = true
-		return cli.SetupResult{OK: true, Data: cli.SetupText{Text: summaryText(s)}}
 	}
 	paths, err := selectedProviderPaths(cli.Options{Planner: cli.Provider(effective.Planner.Provider), Developer: cli.Provider(effective.Developer.Provider), Reviewer: cli.Provider(effective.Reviewer.Provider)})
 	if err != nil {
 		return setupFailure("provider_missing", "install the selected provider executable")
-	}
-	trusted, err := config.NewTrustStore(project.Paths.TrustDir()).TrustedWithSourceTree(project.Paths.ProjectRoot, project.Snapshot.Hash(), effective.ProcessorSourceTree)
-	if err != nil || !trusted {
-		return cli.SetupResult{OK: false, ErrorCode: "trust_required", NextAction: "review diffmill.yaml and confirm it from an interactive terminal", ExitCode: 1}
 	}
 	if effective.AutoPush {
 		if _, err := git.NewPublisher(ctx, root, true); err != nil {
@@ -121,7 +99,6 @@ func productionSetup(ctx context.Context, workdir string, o cli.Options, in io.R
 		}
 	}
 	s.ProviderCount = len(paths)
-	s.Trusted = true
 	if o.JSON {
 		return cli.SetupResult{OK: true, Data: s}
 	}
@@ -149,9 +126,6 @@ func summaryText(s setupSummary) string {
 	}
 	if s.ProviderCount > 0 {
 		fmt.Fprintf(&b, "providers: %d\n", s.ProviderCount)
-	}
-	if s.Trusted {
-		b.WriteString("trust: yes\n")
 	}
 	return b.String()
 }
@@ -189,19 +163,8 @@ func loadInspectionConfiguration(userDir, root string, o cli.Options) (config.Ef
 	if err != nil {
 		return config.EffectiveConfig{}, nil, err
 	}
-	paths, err := config.NewPaths(userDir, root)
+	global, err := loadGlobalConfiguration(userDir, root)
 	if err != nil {
-		return config.EffectiveConfig{}, nil, err
-	}
-	var global *config.GlobalConfig
-	snap, err := config.ReadSnapshot(paths.GlobalFile())
-	if err == nil {
-		doc, e := config.DecodeGlobal(snap.Bytes)
-		if e != nil {
-			return config.EffectiveConfig{}, nil, e
-		}
-		global = &doc
-	} else if !errors.Is(err, config.ErrConfigNotFound) {
 		return config.EffectiveConfig{}, nil, err
 	}
 	e, err := config.Resolve(config.ResolveInput{Global: global, Project: projectDocument(project), CLI: o.ConfigOverrides()})

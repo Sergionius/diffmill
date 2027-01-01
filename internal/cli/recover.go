@@ -8,7 +8,7 @@ import (
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
-// Recovery is advisory: only the engine can revalidate the workspace, trust,
+// Recovery is advisory: only the engine can revalidate the workspace, configuration,
 // checks and evidence at resume time. Never return an executable command.
 type RecoveryAdvice struct {
 	RunID                string `json:"run_id"`

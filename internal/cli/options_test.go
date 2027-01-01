@@ -125,7 +125,10 @@ func TestParseHistoryOptions(t *testing.T) {
 	}
 }
 
-func TestParseOptionsRejectsRemovedPreflightTrustFlag(t *testing.T) {
+func TestParseOptionsRejectsRemovedTrust(t *testing.T) {
+	if _, err := ParseOptions([]string{"trust"}); err == nil {
+		t.Fatal("accepted removed trust command")
+	}
 	if _, err := ParseOptions([]string{"preflight", "--trust"}); err == nil {
 		t.Fatal("preflight accepted removed --trust flag")
 	}

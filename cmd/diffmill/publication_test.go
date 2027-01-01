@@ -13,6 +13,12 @@ import (
 )
 
 func TestPublicationFlags(t *testing.T) {
+	if _, err := config.DecodeGlobal([]byte("version: 1\nallow_auto_push: \"true\"\n")); err == nil {
+		t.Fatal("accepted non-boolean push permission")
+	}
+	if _, err := config.DecodeProject([]byte("allow_auto_push: true\n" + integrationProjectYAML)); err == nil {
+		t.Fatal("accepted global permission in project")
+	}
 	for _, flags := range []string{"auto_commit: 1", `auto_push: "true"`, "auto_push: true", "auto_commit: false\n    auto_push: true"} {
 		if _, err := config.DecodeProject([]byte(integrationProjectYAML + "    " + flags + "\n")); err == nil {
 			t.Fatal(flags)
@@ -25,9 +31,8 @@ func TestAutoCommitWithoutRemote(t *testing.T) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n")
+	installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n")
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	code, out, stderr := runInDirectory(t, dir, "run", "feature", "change greeting")
@@ -41,9 +46,8 @@ func TestAutoCommitSkippedOnRejection(t *testing.T) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n")
+	installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n")
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, _ := newProviderDoubles(t, "budget")
 	withPath(t, bin)
 	writeExecutable(t, filepath.Join(bin, "fake-check"), "#!/bin/sh\nexit 0\n")
@@ -61,14 +65,27 @@ func TestAutoCommitSkippedOnRejection(t *testing.T) {
 	}
 }
 
+func TestProjectCannotGrantPushPermission(t *testing.T) {
+	if isolated(t) {
+		return
+	}
+	dir := newProductionRepository(t)
+	installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n    auto_push: true\n")
+	commitProjectConfig(t, dir)
+	bin, _ := newProviderDoubles(t, "accept")
+	withPath(t, bin)
+	if code, out, stderr := runInDirectory(t, dir, "run", "feature", "local only", "--json"); code != 0 || !strings.Contains(out, `"status":"committed"`) {
+		t.Fatal(code, out, stderr)
+	}
+}
+
 func TestPublicationWorkflow(t *testing.T) {
 	if isolated(t) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n    auto_push: true\n")
+	installProjectConfig(t, dir, integrationProjectYAML+"    auto_commit: true\n    auto_push: true\n")
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	git := func(args ...string) string {
@@ -79,6 +96,16 @@ func TestPublicationWorkflow(t *testing.T) {
 			t.Fatal(args, string(out), err)
 		}
 		return strings.TrimSpace(string(out))
+	}
+	if code, out, stderr := runInDirectory(t, dir, "preflight", "--json"); code != 0 || strings.Contains(out, `"auto_push":true`) {
+		t.Fatal(code, out, stderr)
+	}
+	userDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "diffmill", "config.yaml"), []byte("version: 1\nallow_auto_push: true\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	before := git("rev-parse", "HEAD")
 	if code, out, stderr := runInDirectory(t, dir, "run", "feature", "change"); code == 0 || !strings.Contains(out+stderr, "auto_push requires") {

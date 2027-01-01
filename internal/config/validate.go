@@ -18,8 +18,11 @@ func validateGlobal(root *yaml.Node) error {
 	if err := requireVersion(m, "document"); err != nil {
 		return err
 	}
-	if err := onlyKeys(m, "document", "version", "agents"); err != nil {
+	if err := onlyKeys(m, "document", "version", "agents", "allow_auto_push"); err != nil {
 		return err
+	}
+	if n := field(m, "allow_auto_push"); n != nil && (n.Kind != yaml.ScalarNode || n.Tag != "!!bool") {
+		return invalid("allow_auto_push", "boolean required")
 	}
 	if n := field(m, "agents"); n != nil {
 		if err := validateAgents(n, "agents"); err != nil {

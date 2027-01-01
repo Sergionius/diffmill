@@ -10,7 +10,7 @@ go test -count=1 ./...
 
 Tests use local Git repositories and provider doubles; they must not require accounts, paid calls, credentials or ignored files. Keep fixtures synthetic or anonymized. Do not commit project-local configuration, run data, keys or root `docs/`. Do not bypass repository hooks.
 
-The engine owns acceptance policy. Keep provider protocols and Git operations in adapters. Preserve the versioned JSON interface, explicit trust, cancellation, private history and recoverability of partial work. Report security issues as described in [SECURITY.md](SECURITY.md).
+The engine owns acceptance policy. Keep provider protocols and Git operations in adapters. Preserve the versioned JSON interface, global push permission, resume configuration checks, cancellation, private history and recoverability of partial work. Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## Release rehearsal
 

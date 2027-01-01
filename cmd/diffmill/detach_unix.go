@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,18 +22,12 @@ func launchDetached(ctx context.Context, options cli.Options, workdir string, ou
 	path := ""
 	fail := func(code string, exit int) int {
 		r := cli.JSONResponse{SchemaVersion: 1, ErrorCode: code, ExitCode: exit, WorktreePath: path}
-		if code == "trust_required" {
-			r.NextAction = "review diffmill.yaml and run diffmill trust interactively in the target worktree; retry there without --isolated"
-		}
 		if options.JSON {
 			_ = json.NewEncoder(out).Encode(r)
 		} else {
 			fmt.Fprintln(out, "state: failed\nerror_code:", code)
 			if path != "" {
 				fmt.Fprintln(out, "worktree:", path)
-			}
-			if r.NextAction != "" {
-				fmt.Fprintln(out, r.NextAction)
 			}
 		}
 		return exit
@@ -140,11 +133,7 @@ func detachedWorker(ctx context.Context) int {
 	}
 	deps, cleanup, err := productionRuntimeDependencies(ctx, wd, o)
 	if err != nil {
-		code := "startup_failed"
-		if errors.Is(err, cli.ErrProjectConfigNotTrusted) {
-			code = "trust_required"
-		}
-		_ = json.NewEncoder(reply).Encode(cli.JSONResponse{ErrorCode: code})
+		_ = json.NewEncoder(reply).Encode(cli.JSONResponse{ErrorCode: "startup_failed"})
 		return 1
 	}
 	defer cleanup()

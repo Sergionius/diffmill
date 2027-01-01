@@ -13,7 +13,6 @@ import (
 
 	"github.com/Sergionius/diffmill/internal/adapters/storage"
 	"github.com/Sergionius/diffmill/internal/cli"
-	"github.com/Sergionius/diffmill/internal/config"
 	"github.com/Sergionius/diffmill/internal/engine"
 )
 
@@ -115,33 +114,8 @@ exit 1
 		// The Claude double writes a different greeting on Fix.
 		contents = strings.Replace(contents, "developer: {engine: pi", "developer: {engine: claude", 1)
 	}
-	snapshot := installProjectConfig(t, dir, contents)
+	installProjectConfig(t, dir, contents)
 	commitProjectConfig(t, dir)
-	cmd := exec.Command("git", "write-tree")
-	cmd.Dir = dir
-	tree, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	userDir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.NewPaths(userDir, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := config.NewTrustStore(paths.TrustDir())
-	if err := store.SaveWithSourceTree(dir, snapshot.Hash(), strings.TrimSpace(string(tree))); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := store.TrustedWithSourceTree(dir, snapshot.Hash(), strings.TrimSpace(string(tree))); err != nil || !ok {
-		t.Fatalf("trust fixture: ok=%v err=%v", ok, err)
-	}
-	userDir, _ = os.UserConfigDir()
-	if _, err := loadProjectConfiguration(userDir, dir); err != nil {
-		t.Fatalf("project fixture: %v", err)
-	}
 	return dir, log
 }
 

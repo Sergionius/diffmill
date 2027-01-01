@@ -94,7 +94,7 @@ func ParseOptions(args []string) (Options, error) {
 		}
 		return Options{Command: "schema", JSON: jsonMode}, nil
 	}
-	if len(args) > 0 && (args[0] == "trust" || args[0] == "preflight" || args[0] == "config") {
+	if len(args) > 0 && (args[0] == "preflight" || args[0] == "config") {
 		opts := Options{Command: args[0], JSON: jsonMode}
 		start := 1
 		if args[0] == "config" {

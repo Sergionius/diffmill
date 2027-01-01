@@ -34,8 +34,9 @@ type AgentsConfig struct {
 }
 
 type GlobalConfig struct {
-	Version int          `yaml:"version"`
-	Agents  AgentsConfig `yaml:"agents,omitempty"`
+	AllowAutoPush bool         `yaml:"allow_auto_push,omitempty"`
+	Version       int          `yaml:"version"`
+	Agents        AgentsConfig `yaml:"agents,omitempty"`
 }
 
 type Step struct {

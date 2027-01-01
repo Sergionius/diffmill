@@ -43,7 +43,7 @@ workflows:
     step_timeout: 15m
     # auto_save_plan: false  # Requires a Git-ignored /docs/plans/ directory.
     # auto_commit: false     # Commit only after strict acceptance.
-    # auto_push: false       # Requires auto_commit and a configured upstream.
+    # auto_push: false       # Requires global allow_auto_push, auto_commit and an upstream.
 `
 
 // CreateProjectConfig creates only the project YAML and never replaces an
@@ -148,7 +148,7 @@ func DetectChecks(root string) []string {
 	return nil
 }
 
-const InitNextAction = "Configure all three models, review the checks and run diffmill config validate. Commit diffmill.yaml or ignore /diffmill.yaml locally in .git/info/exclude, then run diffmill trust from a clean working tree."
+const InitNextAction = "Configure all three models, review the checks and run diffmill config validate. Commit diffmill.yaml or ignore /diffmill.yaml locally in .git/info/exclude, then run diffmill preflight from a clean working tree."
 
 const InitInstructions = `Created %s.
 

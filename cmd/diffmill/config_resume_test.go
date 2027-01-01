@@ -128,9 +128,8 @@ func TestM4ResumeRejectsChangedProjectConfiguration(t *testing.T) {
 		return
 	}
 	dir := newProductionRepository(t)
-	snapshot := installProjectConfig(t, dir, integrationProjectYAML)
+	installProjectConfig(t, dir, integrationProjectYAML)
 	commitProjectConfig(t, dir)
-	trustSnapshot(t, dir, snapshot)
 	bin, _ := newProviderDoubles(t, "accept")
 	withPath(t, bin)
 	cmd := execCommandForCrash(t, dir, "implement")
